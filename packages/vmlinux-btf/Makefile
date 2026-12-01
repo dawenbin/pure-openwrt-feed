@@ -21,7 +21,7 @@ include $(INCLUDE_DIR)/version.mk
 
 PKG_NAME:=vmlinux-btf
 PKG_VERSION:=$(LINUX_VERSION)
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 # 主源码就是官方内核用的那个 tarball，hash 取自 SDK 的 target/linux/generic/kernel-6.12
 PKG_SOURCE:=$(LINUX_SOURCE)
