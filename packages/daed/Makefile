@@ -15,9 +15,11 @@
 #   3 加上 vmlinux-btf：dae 的 CO-RE eBPF 必须有内核 BTF，官方内核没有
 #     /sys/kernel/btf/vmlinux，只能由本源的 vmlinux-btf 提供。写进 EXTRA_DEPENDS，
 #     编 daed 时不必连带重编影子内核
-#   4 不拆 daed-geoip / daed-geosite 子包：dae 的 geoip:/geosite: 规则缺 .dat 就拒绝加载配置，
-#     直接依赖官方 v2ray-geoip、v2ray-geosite，并把 /usr/share/daed 下的路径链到 /usr/share/v2ray。
-#     用 EXTRA_DEPENDS 只写进运行依赖，SDK 不必为此编译 geodata（官方源已有现成包）
+#   4 geosite 直接依赖官方 v2ray-geosite，/usr/share/daed/geosite.dat 链到 /usr/share/v2ray；
+#     用 EXTRA_DEPENDS 只写进运行依赖，SDK 不必为此编译 geodata（官方源已有现成包）。
+#     geoip 不用官方 v2ray-geoip：它的 cn 取自 MaxMind 地理定位，会把国内机房网段标成海外，
+#     而 geoip:cn 直连要的是国内路由口径。/usr/share/daed/geoip.dat 不归本包，由镜像预置、
+#     luci-app-daede 定时更新（Loyalsoldier geoip-only-cn-private）
 #   5 golang-package.mk 用绝对路径：本包作为独立 feed 安装，不在 packages feed 的 net/ 下
 #   6 files/：enabled 默认 1，装上即启动
 #
@@ -29,7 +31,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=daed
 PKG_VERSION:=2.1.1
-PKG_RELEASE:=5
+PKG_RELEASE:=6
 
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL:=https://github.com/daeuniverse/dae-wing.git
@@ -72,7 +74,7 @@ define Package/daed
   TITLE:=A Modern Dashboard For dae
   DEPENDS:=$(GO_ARCH_DEPENDS) $(BPF_DEPENDS) \
     +ca-bundle +kmod-sched-core +kmod-sched-bpf +kmod-veth
-  EXTRA_DEPENDS:=vmlinux-btf (>=0), v2ray-geoip (>=0), v2ray-geosite (>=0)
+  EXTRA_DEPENDS:=vmlinux-btf (>=0), v2ray-geosite (>=0)
 endef
 
 define Package/daed/description
@@ -154,7 +156,6 @@ define Package/daed/install
 	$(INSTALL_BIN) $(CURDIR)/files/daed.init $(1)/etc/init.d/daed
 
 	$(INSTALL_DIR) $(1)/usr/share/daed
-	$(LN) ../v2ray/geoip.dat $(1)/usr/share/daed/geoip.dat
 	$(LN) ../v2ray/geosite.dat $(1)/usr/share/daed/geosite.dat
 endef
 

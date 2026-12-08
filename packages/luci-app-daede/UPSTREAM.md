@@ -18,13 +18,14 @@
 
 | 改动 | 内容 |
 | --- | --- |
-| `update-geo.sh` | 默认源改 v2fly；替换前校验结构与分类，内容没变不重启，用 restart 而非 reload，重启后没绑定就回滚 |
+| `update-geo.sh` | 默认源：geoip 用 Loyalsoldier geoip-only-cn-private（国内路由口径），写到 daed 自有的 `/usr/share/daed/geoip.dat`；geosite 用 v2fly。替换前校验结构与分类，经 `/etc/daede/geo.d/*.sh` 的 check 放行，内容没变不重启，用 restart 而非 reload，重启后没绑定就回滚，结束后调 hook 的 apply 重建派生数据 |
 | `geo-cron.sh` | 定时按 UTC 换算到北京时间 08:10（路由器时区是 UTC；更新后 daed 重启会短暂断网，放在白天） |
-| `etc/config/daede` | 默认开启每天更新，数据源 v2fly |
+| `etc/config/daede` | 默认开启每天更新，geoip 源 Loyalsoldier，geosite 源 v2fly |
+| `lib/upgrade/keep.d/luci-app-daede` | 保留配置升级时留住每天更新过的 `/usr/share/daed/geoip.dat` |
 | `90-luci-app-daede-init` | 只写 cron 条目，不动 daed 与其他包 |
 | `config-backup.sh` | 只管 daed |
 | `daede-graphql` | 请求体上限 1 MiB |
 | `converter.js` | 只导入 daed，默认分组名改为 `node` |
-| `updates.js` | BTF 按 `vmlinux-<版本>` 查找；不提供删除 netns |
+| `updates.js` | BTF 按 `vmlinux-<版本>` 查找；不提供删除 netns；geodata 预设与路径同 `update-geo.sh` |
 | ACL | 按实际用到的收窄，对 `uci daed` 只读 |
 | `Makefile` | `LUCI_MINIFY_JS:=0`：jsmin 会截断 `converter.js` 字符类里带 `/` 的正则 |

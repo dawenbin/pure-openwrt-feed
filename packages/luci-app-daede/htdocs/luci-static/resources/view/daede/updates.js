@@ -10,20 +10,21 @@
 'require view.daede.daed-session as daedSession';
 
 const DATA_PATHS = {
-	geoip:   '/usr/share/v2ray/geoip.dat',
+	geoip:   '/usr/share/daed/geoip.dat',
 	geosite: '/usr/share/v2ray/geosite.dat'
 };
 
-// Only the v2fly sources, the same origin as the official v2ray-geodata packages.
+// GeoIP from Loyalsoldier (cn from ipip.net + carrier BGP data, i.e. domestic routing);
+// GeoSite from v2fly, the same origin as the official v2ray-geosite package.
 const GEO_PRESETS = {
-	v2fly: {
-		geoip:   'https://github.com/v2fly/geoip/releases/latest/download/geoip.dat',
+	default: {
+		geoip:   'https://github.com/Loyalsoldier/geoip/releases/latest/download/geoip-only-cn-private.dat',
 		geosite: 'https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat'
 	}
 };
 
 function currentPreset(gi, gs) {
-	if ((!gi && !gs) || (gi === GEO_PRESETS.v2fly.geoip && gs === GEO_PRESETS.v2fly.geosite)) return 'v2fly';
+	if ((!gi && !gs) || (gi === GEO_PRESETS.default.geoip && gs === GEO_PRESETS.default.geosite)) return 'default';
 	return 'custom';
 }
 
@@ -364,7 +365,7 @@ return view.extend({
 			const preset0 = currentPreset(gi0, gs0);
 
 			const presetSel = E('select', {}, [
-				E('option', { 'value': 'v2fly' }, 'v2fly'),
+				E('option', { 'value': 'default' }, 'Loyalsoldier GeoIP + v2fly GeoSite'),
 				E('option', { 'value': 'custom' }, _('Custom'))
 			]);
 			presetSel.value = preset0;
@@ -397,7 +398,7 @@ return view.extend({
 				let gi = '', gs = '';
 				const geoAuto = autoSel.value !== 'off';
 				const geoFreq = autoSel.value === 'weekly' ? 'weekly' : 'daily';
-				if (p === 'v2fly') { gi = GEO_PRESETS.v2fly.geoip; gs = GEO_PRESETS.v2fly.geosite; }
+				if (p === 'default') { gi = GEO_PRESETS.default.geoip; gs = GEO_PRESETS.default.geosite; }
 				else if (p === 'custom') { gi = giInput.value.trim(); gs = gsInput.value.trim(); }
 				uci.set('daede', 'config', 'geoip_url', gi);
 				uci.set('daede', 'config', 'geosite_url', gs);

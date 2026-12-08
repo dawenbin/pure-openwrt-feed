@@ -4,18 +4,20 @@
 # card polls the .dat file's mtime/size to detect completion. A lock file
 # in /tmp prevents concurrent runs.
 #
-# daed 掉线等于全屋断网，所以新文件必须验明才替换：结构完整、含路由规则用到的全部分类，
-# 内容没变就什么都不做；重启后 daed 没有完成绑定，就换回旧文件再重启一次。
+# daed 掉线等于全屋断网，所以新文件必须验明才替换：结构完整、含路由规则用到的全部分类、
+# 派生数据的 hook 不反对；内容没变就什么都不做；重启后 daed 没有完成绑定，就换回旧文件再重启一次。
 # 用 restart 而不是 reload：daed.init 没有 reload_service，reload 不会让 daed 重读数据。
+#
+# geoip 默认源是 Loyalsoldier 的 geoip-only-cn-private：cn 取自 ipip.net 与运营商 BGP 数据，
+# 是"走不走国内线路"的口径；v2fly geoip 的 cn 是 MaxMind 地理定位，会把国内机房网段标成海外。
+# geosite 默认源是 v2fly，与官方 v2ray-geosite 同源。可用 daede.config.geoip_url / geosite_url 覆盖。
 
 TYPE="$1"
-# Default source: the v2fly projects, same origin as the official v2ray-geodata
-# packages. Users can override per-type via daede.config.geoip_url / geosite_url.
 case "$TYPE" in
 	geoip)
-		DEF_URL="https://github.com/v2fly/geoip/releases/latest/download/geoip.dat"
+		DEF_URL="https://github.com/Loyalsoldier/geoip/releases/latest/download/geoip-only-cn-private.dat"
 		URL="$(uci -q get daede.config.geoip_url)"
-		DEST="/usr/share/v2ray/geoip.dat"
+		DEST="/usr/share/daed/geoip.dat"
 		TAGS="CN,PRIVATE"
 		;;
 	geosite)
@@ -36,6 +38,28 @@ LOG="/tmp/luci-app-daede.${TYPE}.log"
 RLOCK="/tmp/luci-app-daede.geo-reload.lock"
 DAED_LOG="/var/log/daed/daed.log"
 DB_BAK="/tmp/luci-app-daede.wing.db"
+# daed 读取的全部 geodata（geosite.dat 经 /usr/share/daed 的链接指向这里），回滚时一起换回。
+GEO_FILES="/usr/share/daed/geoip.dat /usr/share/v2ray/geosite.dat"
+# 派生数据的扩展点：每个 hook 用 sh 执行。
+#   <hook> check <geoip|geosite> <新文件>  替换前调用，返回非零就不替换
+#   <hook> apply                            daed 重启结束（成功或回滚）后调用，按当前生效的文件重建
+HOOK_DIR="/etc/daede/geo.d"
+
+run_hooks() { # run_hooks check <新文件> | run_hooks apply
+	for h in "$HOOK_DIR"/*.sh; do
+		[ -f "$h" ] || continue
+		if [ "$1" = check ]; then
+			sh "$h" check "$TYPE" "$2" || { echo "$(date '+%F %T') hook $(basename "$h") rejected the new file"; return 1; }
+		else
+			sh "$h" apply || echo "$(date '+%F %T') hook $(basename "$h") apply failed"
+		fi
+	done
+	return 0
+}
+
+drop_baks() {
+	for f in $GEO_FILES; do rm -f "$f.bak"; done
+}
 
 # 顶层是一串 GeoIP/GeoSite 条目（field 1，LEN），每条的第一个字段是分类名。
 # 走完全部条目能发现截断，再确认规则引用的分类都在。
@@ -99,12 +123,13 @@ schedule_backend_reload() {
 			( umask 077; cp -f /etc/daed/wing.db "$DB_BAK" )
 			/etc/init.d/daed restart >/dev/null 2>&1
 			if daed_bound; then
-				rm -f /usr/share/v2ray/*.dat.bak "$DB_BAK"
+				drop_baks
+				rm -f "$DB_BAK"
 				echo "$(date '+%F %T') reloaded daed"
 			else
 				daed_stop
-				for f in /usr/share/v2ray/*.dat.bak; do
-					[ -f "$f" ] && mv "$f" "${f%.bak}"
+				for f in $GEO_FILES; do
+					[ -f "$f.bak" ] && mv "$f.bak" "$f"
 				done
 				mv -f "$DB_BAK" /etc/daed/wing.db
 				/etc/init.d/daed start >/dev/null 2>&1
@@ -115,9 +140,10 @@ schedule_backend_reload() {
 				fi
 			fi
 		else
-			rm -f /usr/share/v2ray/*.dat.bak
+			drop_baks
 			echo "$(date '+%F %T') daed not running; skip reload"
 		fi
+		run_hooks apply
 		rmdir "$RLOCK" 2>/dev/null
 	) </dev/null >>"$LOG" 2>&1 &
 }
@@ -159,6 +185,10 @@ fi
 	elif cmp -s "$TMP" "$DEST"; then
 		echo "$(date '+%F %T') already up to date"
 		rm -f "$TMP"
+	elif ! run_hooks check "$TMP"; then
+		echo "$(date '+%F %T') keeping the current file"
+		rm -f "$TMP"
+		rc=3
 	else
 		cp -f "$DEST" "$DEST.bak"
 		mv "$TMP" "$DEST"

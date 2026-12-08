@@ -12,7 +12,7 @@
 				"/var/log/daed/daed.log": [
 					"read"
 				],
-				"/usr/share/v2ray/geoip.dat": [
+				"/usr/share/daed/geoip.dat": [
 					"read"
 				],
 				"/usr/share/v2ray/geosite.dat": [
