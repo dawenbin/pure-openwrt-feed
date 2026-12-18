@@ -9,7 +9,10 @@
 #     patches/001 是 dae 上游修复 6f2f2aa 的回移：v2.1.1 去掉了 wing 要用的 Marshaller.Bytes。
 #     wing 的 GraphQL 相对 dc503088 只增不减，所以前端仍用 v2.1.1 的 web.zip。
 #     版本号沿用 2.1.1，靠 PKG_RELEASE 让 apk 从 2.1.1-r1 升级。
-#     版本、wing 提交与两处 hash 由 scripts/bump-daed.sh 更新，不手改
+#     版本、wing 提交与两处 hash 由 scripts/bump-daed.sh 更新，不手改。
+#     patches/002：订阅拉取按 dns 段的 sub 规则（未命中用 bootstrap_resolver）解析并直连，
+#     不再经系统解析器与代理路由，刷新结果写入订阅 status；patches/003：刷新成功后自动重载
+#     运行中的配置（合并排队，等待手动应用完成，失败保留上一代配置）
 #   2 去掉 +kmod-xdp-sockets-diag：官方 OpenWrt x86/64 没有这个 kmod（ImmortalWrt 才有），
 #     保留它 apk 会因依赖无法解析而拒绝安装；dae 运行时也不需要它
 #   3 加上 vmlinux-btf：dae 的 CO-RE eBPF 必须有内核 BTF，官方内核没有
@@ -31,7 +34,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=daed
 PKG_VERSION:=2.1.1
-PKG_RELEASE:=6
+PKG_RELEASE:=7
 
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL:=https://github.com/daeuniverse/dae-wing.git

@@ -1,0 +1,539 @@
+订阅拉取走 dae 自己的 DNS 路由并直连，不再经系统解析器与代理路由。
+
+上游 fetchLinks 先用 http.DefaultTransport（Go 系统解析器）直连，失败再经
+dae.HttpTransport 按路由规则走代理。系统解析器的查询经 dnsmasq 进入 dae 的
+DNS 拦截，再按路由拨上游；代理回退按路由规则落到代理组。两条路都让刷新订阅
+依赖代理组可用，而刷新订阅正是代理组失效时恢复节点的手段。
+
+改为与 dae-core 拉自身订阅相同的做法：按选中的 global 与 dns 段构建 daedns
+路由，WrapSubscriptionDialer 用订阅的 tag:link 匹配 sub 请求规则选上游，
+未命中用 bootstrap_resolver；连接直连并带 dae 的 socket mark。不依赖控制面
+是否运行；没有选中的段时用 dae 默认值。只有这一条路径，失败如实返回。
+dae.HttpTransport 再无使用者，一并删除。
+
+刷新结果写入 subscriptions.status（失败写原因，成功清空，不改 updated_at），
+定时刷新失败不再只留在日志里。
+
+测试：go generate ./... 后 go test -tags dae_stub_ebpf ./graphql/service/subscription/
+（SO_MARK 需要 CAP_NET_ADMIN）。
+
+diff --git a/dae/httpclient.go b/dae/httpclient.go
+deleted file mode 100644
+index 769e677..0000000
+--- a/dae/httpclient.go
++++ /dev/null
+@@ -1,51 +0,0 @@
+-package dae
+-
+-import (
+-	"context"
+-	"fmt"
+-	"net"
+-	"net/http"
+-	"net/netip"
+-	"strconv"
+-	"time"
+-
+-	"github.com/daeuniverse/dae/common/consts"
+-	"github.com/daeuniverse/dae/control"
+-	"github.com/daeuniverse/outbound/netproxy"
+-)
+-
+-var HttpTransport = &http.Transport{
+-	DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+-		host, _port, err := net.SplitHostPort(addr)
+-		if err != nil {
+-			return nil, err
+-		}
+-		addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+-		if err != nil {
+-			return nil, err
+-		}
+-		if len(addrs) == 0 {
+-			return nil, fmt.Errorf("no dns record: %v", host)
+-		}
+-		port, err := strconv.ParseUint(_port, 10, 16)
+-		if err != nil {
+-			return nil, err
+-		}
+-		ctl, err := ControlPlane()
+-		if err != nil {
+-			return nil, err
+-		}
+-		conn, err := ctl.RouteDialTcp(&control.RouteDialParam{Outbound: consts.OutboundControlPlaneRouting, Domain: host, Mac: [6]uint8{}, ProcessName: [16]uint8{}, Src: netip.MustParseAddrPort("0.0.0.0:0"), Dest: netip.AddrPortFrom(addrs[0], uint16(port)), Mark: 0})
+-		if err != nil {
+-			return nil, err
+-		}
+-		return &netproxy.FakeNetConn{Conn: conn, LAddr: nil, RAddr: nil}, nil
+-	},
+-	TLSHandshakeTimeout:   10 * time.Second,
+-	DisableKeepAlives:     true,
+-	DisableCompression:    false,
+-	MaxIdleConns:          100,
+-	IdleConnTimeout:       90 * time.Second,
+-	ExpectContinueTimeout: 1 * time.Second,
+-	ForceAttemptHTTP2:     true,
+-}
+diff --git a/dae/run.go b/dae/run.go
+index 7c9a5cc..aba2208 100644
+--- a/dae/run.go
++++ b/dae/run.go
+@@ -45,6 +45,18 @@ var EmptyConfig *daeConfig.Config
+ var active atomic.Pointer[control.ControlPlane]
+ var onceWaitingNetwork sync.Once
+ 
++// geoDataDirs are the geodata directories every generation searches.
++var geoDataDirs atomic.Pointer[[]string]
++
++// GeoDataDirs returns the geodata directories dae runs with, so helpers that
++// compile dns rules outside a generation read the same geodata.
++func GeoDataDirs() []string {
++	if dirs := geoDataDirs.Load(); dirs != nil {
++		return *dirs
++	}
++	return nil
++}
++
+ func init() {
+ 	sections, err := config_parser.Parse(`global{} routing{}`)
+ 	if err != nil {
+@@ -74,6 +86,7 @@ type generation struct {
+ }
+ 
+ func Run(log *logrus.Logger, conf *daeConfig.Config, externGeoDataDirs []string, disableTimestamp bool, dry bool) (err error) {
++	geoDataDirs.Store(&externGeoDataDirs)
+ 	defer close(GracefullyExit)
+ 	// Not really run dae.
+ 	if dry {
+diff --git a/graphql/service/subscription/mutation_utils.go b/graphql/service/subscription/mutation_utils.go
+index 7e6dc08..ebc5ea2 100644
+--- a/graphql/service/subscription/mutation_utils.go
++++ b/graphql/service/subscription/mutation_utils.go
+@@ -7,7 +7,6 @@ package subscription
+ 
+ import (
+ 	"context"
+-	"errors"
+ 	"fmt"
+ 	"io"
+ 	"net/http"
+@@ -15,7 +14,6 @@ import (
+ 	"time"
+ 
+ 	"github.com/daeuniverse/dae-wing/common"
+-	"github.com/daeuniverse/dae-wing/dae"
+ 	"github.com/daeuniverse/dae-wing/db"
+ 	"github.com/daeuniverse/dae-wing/graphql/internal"
+ 	"github.com/daeuniverse/dae-wing/graphql/service/node"
+@@ -33,25 +31,6 @@ type ImportResult struct {
+ 	Sub              *Resolver
+ }
+ 
+-func fetchLinks(subscriptionLink string) (links []string, err error) {
+-	timeout := 10 * time.Second
+-	// Try with direct by default.
+-	links, err = _fetchLinks(subscriptionLink, http.DefaultTransport, timeout/2)
+-	if err != nil {
+-		// Retry with dae routing.
+-		links, err2 := _fetchLinks(subscriptionLink, dae.HttpTransport, timeout/2)
+-		if err2 != nil {
+-			if errors.Is(err2, dae.ErrControlPlaneNotInit) {
+-				return nil, err
+-			} else {
+-				return nil, fmt.Errorf("%v (direct); %w (route)", err, err2)
+-			}
+-		}
+-		return links, nil
+-	}
+-	return links, nil
+-}
+-
+ func _fetchLinks(subscriptionLink string, transport http.RoundTripper, timeout time.Duration) (links []string, err error) {
+ 	/// Resolve subscription to node links.
+ 	// Fetch subscription link.
+@@ -102,7 +81,7 @@ func Import(c *gorm.DB, rollbackError bool, argument *internal.ImportArgument) (
+ 	if err = argument.ValidateTag(); err != nil {
+ 		return nil, err
+ 	}
+-	links, err := fetchLinks(argument.Link)
++	links, err := fetchLinks(c, argument.Tag, argument.Link)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -262,13 +241,30 @@ func Update(ctx context.Context, _id graphql.ID) (r *Resolver, err error) {
+ 	return &Resolver{Subscription: m}, nil
+ }
+ 
++// UpdateById refreshes one subscription and records the outcome in its
++// status, so a failed scheduled refresh is visible instead of only logged.
+ func UpdateById(ctx context.Context, subId uint) (sub *db.Subscription, err error) {
++	sub, err = updateById(ctx, subId)
++	status := ""
++	if err != nil {
++		status = err.Error()
++	}
++	if qErr := db.DB(ctx).Model(&db.Subscription{}).Where("id = ?", subId).UpdateColumn("status", status).Error; qErr != nil {
++		logrus.Errorf("record subscription %d status: %v", subId, qErr)
++	}
++	if sub != nil {
++		sub.Status = status
++	}
++	return sub, err
++}
++
++func updateById(ctx context.Context, subId uint) (sub *db.Subscription, err error) {
+ 	// Fetch node links.
+ 	var m db.Subscription
+ 	if err = db.DB(ctx).Where(&db.Subscription{ID: subId}).First(&m).Error; err != nil {
+ 		return nil, err
+ 	}
+-	links, err := fetchLinks(m.Link)
++	links, err := fetchLinks(db.DB(ctx), m.Tag, m.Link)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+diff --git a/graphql/service/subscription/mutation_utils_test.go b/graphql/service/subscription/mutation_utils_test.go
+index 8c70662..e3b0f13 100644
+--- a/graphql/service/subscription/mutation_utils_test.go
++++ b/graphql/service/subscription/mutation_utils_test.go
+@@ -11,6 +11,7 @@ import (
+ 	"github.com/daeuniverse/dae-wing/common"
+ 	"github.com/daeuniverse/dae-wing/db"
+ 	"github.com/graph-gophers/graphql-go"
++	"gorm.io/gorm"
+ )
+ 
+ type roundTripFunc func(*http.Request) (*http.Response, error)
+@@ -55,6 +56,16 @@ func TestFetchLinksBodyLimitAndClose(t *testing.T) {
+ 	}
+ }
+ 
++// stubSubscriptionTransport serves every subscription fetch from rt.
++func stubSubscriptionTransport(t *testing.T, rt http.RoundTripper) {
++	t.Helper()
++	old := newSubscriptionTransport
++	newSubscriptionTransport = func(*gorm.DB, *string, string) (http.RoundTripper, func(), error) {
++		return rt, func() {}, nil
++	}
++	t.Cleanup(func() { newSubscriptionTransport = old })
++}
++
+ func TestSubscriptionRefreshAndRemoval(t *testing.T) {
+ 	if err := db.InitDatabase(t.TempDir()); err != nil {
+ 		t.Fatal(err)
+@@ -74,11 +85,9 @@ func TestSubscriptionRefreshAndRemoval(t *testing.T) {
+ 	if err := d.Create(&g).Error; err != nil {
+ 		t.Fatal(err)
+ 	}
+-	oldTransport := http.DefaultTransport
+-	http.DefaultTransport = roundTripFunc(func(*http.Request) (*http.Response, error) {
++	stubSubscriptionTransport(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
+ 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(link)), Header: make(http.Header)}, nil
+-	})
+-	t.Cleanup(func() { http.DefaultTransport = oldTransport })
++	}))
+ 	if _, err := UpdateById(ctx, sub.ID); err != nil {
+ 		t.Fatal(err)
+ 	}
+diff --git a/graphql/service/subscription/transport.go b/graphql/service/subscription/transport.go
+new file mode 100644
+index 0000000..4f104d8
+--- /dev/null
++++ b/graphql/service/subscription/transport.go
+@@ -0,0 +1,128 @@
++/*
++ * SPDX-License-Identifier: AGPL-3.0-only
++ * Copyright (c) 2023, daeuniverse Organization <team@v2raya.org>
++ */
++
++package subscription
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"io"
++	"net"
++	"net/http"
++	"time"
++
++	"github.com/daeuniverse/dae-wing/dae"
++	"github.com/daeuniverse/dae-wing/db"
++	daeCommon "github.com/daeuniverse/dae/common"
++	"github.com/daeuniverse/dae/common/assets"
++	"github.com/daeuniverse/dae/component/daedns"
++	"github.com/daeuniverse/outbound/netproxy"
++	"github.com/daeuniverse/outbound/protocol/direct"
++	"github.com/sirupsen/logrus"
++	"gorm.io/gorm"
++)
++
++// fetchTimeout bounds one subscription fetch, matching dae-core's own
++// subscription client.
++const fetchTimeout = 30 * time.Second
++
++// newSubscriptionTransport builds the HTTP transport used to fetch one
++// subscription. Tests replace it to serve canned subscription bodies.
++var newSubscriptionTransport = subscriptionTransport
++
++// subscriptionTransport returns a transport that resolves and dials the
++// subscription host the way dae-core does for its own subscriptions.
++//
++// Fetching a subscription is control-plane work: it must not depend on a proxy
++// group, and it must not use the system resolver, whose queries go through
++// dnsmasq into dae's DNS interception and from there to proxied upstreams.
++// The dns router is built from the selected global and dns sections, so a
++// `sub` request rule picks the upstream and bootstrap_resolver answers
++// otherwise; the connection is direct and carries dae's socket mark. This does
++// not depend on a running control plane. Without selected sections the dae
++// defaults apply.
++func subscriptionTransport(d *gorm.DB, tag *string, link string) (http.RoundTripper, func(), error) {
++	globalSection, dnsSection, err := selectedSections(d)
++	if err != nil {
++		return nil, nil, err
++	}
++	parsed, err := dae.ParseConfig(globalSection, dnsSection, nil)
++	if err != nil {
++		return nil, nil, fmt.Errorf("parse selected config: %w", err)
++	}
++	log := logrus.New()
++	log.SetOutput(io.Discard)
++	directDialers := direct.NewDirectDialers(parsed.Global.FallbackResolver)
++	router, err := daedns.NewWithOption(log, &parsed.Global, &parsed.Dns, &daedns.NewOption{
++		LocationFinder: assets.NewLocationFinder(dae.GeoDataDirs()),
++		DirectDialer:   directDialers.Symmetric,
++	})
++	if err != nil {
++		return nil, nil, fmt.Errorf("build dns router: %w", err)
++	}
++	closeRouter := func() {
++		if router != nil {
++			_ = router.Close()
++		}
++	}
++	rawSubscription := link
++	if tag != nil && *tag != "" {
++		rawSubscription = *tag + ":" + link
++	}
++	dialer, err := router.WrapSubscriptionDialer(directDialers.Symmetric, rawSubscription)
++	if err != nil {
++		closeRouter()
++		return nil, nil, fmt.Errorf("wrap subscription dialer: %w", err)
++	}
++	network := daeCommon.MagicNetwork("tcp", daeCommon.EffectiveSoMarkFromDae(parsed.Global.SoMarkFromDae), parsed.Global.Mptcp)
++	transport := &http.Transport{
++		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
++			conn, err := dialer.DialContext(ctx, network, addr)
++			if err != nil {
++				return nil, err
++			}
++			return &netproxy.FakeNetConn{Conn: conn}, nil
++		},
++		ForceAttemptHTTP2:   true,
++		TLSHandshakeTimeout: 10 * time.Second,
++		DisableKeepAlives:   true,
++	}
++	release := func() {
++		transport.CloseIdleConnections()
++		closeRouter()
++	}
++	return transport, release, nil
++}
++
++// selectedSections returns the selected global and dns sections; nil means
++// the section is not selected yet and dae's defaults apply.
++func selectedSections(d *gorm.DB) (globalSection, dnsSection *string, err error) {
++	var mConfig db.Config
++	if err = d.Model(&db.Config{}).Where("selected = ?", true).First(&mConfig).Error; err == nil {
++		globalSection = &mConfig.Global
++	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
++		return nil, nil, fmt.Errorf("load selected config: %w", err)
++	}
++	var mDns db.Dns
++	if err = d.Model(&db.Dns{}).Where("selected = ?", true).First(&mDns).Error; err == nil {
++		dnsSection = &mDns.Dns
++	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
++		return nil, nil, fmt.Errorf("load selected dns: %w", err)
++	}
++	return globalSection, dnsSection, nil
++}
++
++// fetchLinks downloads a subscription over the control-plane transport and
++// resolves it to node links. There is exactly one path: a failure is reported
++// as is instead of being retried through proxy routing.
++func fetchLinks(d *gorm.DB, tag *string, subscriptionLink string) ([]string, error) {
++	transport, release, err := newSubscriptionTransport(d, tag, subscriptionLink)
++	if err != nil {
++		return nil, err
++	}
++	defer release()
++	return _fetchLinks(subscriptionLink, transport, fetchTimeout)
++}
+diff --git a/graphql/service/subscription/transport_test.go b/graphql/service/subscription/transport_test.go
+new file mode 100644
+index 0000000..47afd5b
+--- /dev/null
++++ b/graphql/service/subscription/transport_test.go
+@@ -0,0 +1,162 @@
++package subscription
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"io"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"sync/atomic"
++	"testing"
++
++	"github.com/daeuniverse/dae-wing/db"
++	"github.com/miekg/dns"
++)
++
++const testNodeLink = "socks5://127.0.0.1:1080#transport"
++
++// startFakeDNS answers every A query with 127.0.0.1 and counts the queries.
++func startFakeDNS(t *testing.T) (string, *atomic.Int32) {
++	t.Helper()
++	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	hits := new(atomic.Int32)
++	srv := &dns.Server{PacketConn: pc, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
++		hits.Add(1)
++		m := new(dns.Msg)
++		m.SetReply(r)
++		for _, q := range r.Question {
++			if q.Qtype == dns.TypeA {
++				m.Answer = append(m.Answer, &dns.A{
++					Hdr: dns.RR_Header{Name: q.Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 60},
++					A:   net.IPv4(127, 0, 0, 1),
++				})
++			}
++		}
++		_ = w.WriteMsg(m)
++	})}
++	go func() { _ = srv.ActivateAndServe() }()
++	t.Cleanup(func() { _ = srv.Shutdown() })
++	return pc.LocalAddr().String(), hits
++}
++
++// deadUDPAddr returns a loopback UDP address nobody answers on.
++func deadUDPAddr(t *testing.T) string {
++	t.Helper()
++	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	addr := pc.LocalAddr().String()
++	_ = pc.Close()
++	return addr
++}
++
++// subscriptionServer serves testNodeLink under a name only the fake DNS
++// resolves, so a successful fetch proves which resolver was used.
++func subscriptionServer(t *testing.T) string {
++	t.Helper()
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
++		_, _ = io.WriteString(w, testNodeLink)
++	}))
++	t.Cleanup(srv.Close)
++	_, port, _ := net.SplitHostPort(strings.TrimPrefix(srv.URL, "http://"))
++	return "http://subscription.dae-wing.test:" + port + "/sub"
++}
++
++func selectSections(t *testing.T, bootstrap, dnsSection string) {
++	t.Helper()
++	if err := db.InitDatabase(t.TempDir()); err != nil {
++		t.Fatal(err)
++	}
++	d := db.DB(context.Background())
++	global := fmt.Sprintf("global {\n  bootstrap_resolver: '%s'\n}", bootstrap)
++	if err := d.Create(&db.Config{Global: global, Selected: true}).Error; err != nil {
++		t.Fatal(err)
++	}
++	if err := d.Create(&db.Dns{Dns: dnsSection, Selected: true}).Error; err != nil {
++		t.Fatal(err)
++	}
++}
++
++func dnsWithRules(upstream, rules string) string {
++	return fmt.Sprintf("dns {\n  upstream {\n    fake: 'udp://%s'\n  }\n  routing {\n    request {\n      %s\n      fallback: fake\n    }\n  }\n}", upstream, rules)
++}
++
++func TestFetchResolvesSubscriptionHostWithSubRule(t *testing.T) {
++	fake, hits := startFakeDNS(t)
++	selectSections(t, deadUDPAddr(t), dnsWithRules(fake, "sub(link_regex: '^https?://') -> fake"))
++	tag := "provider"
++	links, err := fetchLinks(db.DB(context.Background()), &tag, subscriptionServer(t))
++	if err != nil {
++		t.Fatal(err)
++	}
++	if len(links) != 1 || links[0] != testNodeLink || hits.Load() == 0 {
++		t.Fatalf("links=%v dns hits=%d", links, hits.Load())
++	}
++}
++
++func TestFetchMatchesSubRuleByTag(t *testing.T) {
++	fake, hits := startFakeDNS(t)
++	selectSections(t, deadUDPAddr(t), dnsWithRules(fake, "sub(provider) -> fake"))
++	tag := "provider"
++	if _, err := fetchLinks(db.DB(context.Background()), &tag, subscriptionServer(t)); err != nil || hits.Load() == 0 {
++		t.Fatalf("tagged fetch: err=%v dns hits=%d", err, hits.Load())
++	}
++}
++
++func TestFetchUsesBootstrapResolverWithoutSubRule(t *testing.T) {
++	fake, hits := startFakeDNS(t)
++	selectSections(t, fake, dnsWithRules(fake, "qname(suffix: unrelated.test) -> fake"))
++	if _, err := fetchLinks(db.DB(context.Background()), nil, subscriptionServer(t)); err != nil || hits.Load() == 0 {
++		t.Fatalf("bootstrap fetch: err=%v dns hits=%d", err, hits.Load())
++	}
++}
++
++func TestFetchDoesNotFallBackToSystemResolver(t *testing.T) {
++	selectSections(t, deadUDPAddr(t), dnsWithRules(deadUDPAddr(t), "sub(link_regex: '^https?://') -> fake"))
++	if _, err := fetchLinks(db.DB(context.Background()), nil, subscriptionServer(t)); err == nil {
++		t.Fatal("fetch succeeded although the selected resolver is dead")
++	}
++}
++
++func TestUpdateByIdRecordsStatus(t *testing.T) {
++	if err := db.InitDatabase(t.TempDir()); err != nil {
++		t.Fatal(err)
++	}
++	ctx := context.Background()
++	d := db.DB(ctx)
++	sub := db.Subscription{Link: "https://example.com/sub"}
++	if err := d.Create(&sub).Error; err != nil {
++		t.Fatal(err)
++	}
++	stubSubscriptionTransport(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
++		return nil, errors.New("upstream unreachable")
++	}))
++	before := sub.UpdatedAt
++	if _, err := UpdateById(ctx, sub.ID); err == nil {
++		t.Fatal("refresh succeeded against a failing transport")
++	}
++	var failed db.Subscription
++	if err := d.First(&failed, sub.ID).Error; err != nil {
++		t.Fatal(err)
++	}
++	if !strings.Contains(failed.Status, "upstream unreachable") || !failed.UpdatedAt.Equal(before) {
++		t.Fatalf("status=%q updatedAt changed=%v", failed.Status, !failed.UpdatedAt.Equal(before))
++	}
++	stubSubscriptionTransport(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
++		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(testNodeLink)), Header: make(http.Header)}, nil
++	}))
++	if _, err := UpdateById(ctx, sub.ID); err != nil {
++		t.Fatal(err)
++	}
++	var ok db.Subscription
++	if err := d.First(&ok, sub.ID).Error; err != nil || ok.Status != "" {
++		t.Fatalf("status not cleared: %q err=%v", ok.Status, err)
++	}
++}

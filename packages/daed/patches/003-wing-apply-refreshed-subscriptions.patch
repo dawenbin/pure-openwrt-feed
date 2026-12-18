@@ -1,0 +1,252 @@
+订阅刷新成功后自动应用到运行中的配置。
+
+上游 UpdateById 只写库并把引用该订阅的组版本加一，不重载 dae，刷新得到的
+新节点要等下一次手动“应用”才生效。
+
+新增应用队列：刷新提交后投递，投递合并，执行期间到达的任意多次刷新只再触发
+一次重载，读取最新数据库；以阻塞方式取得 runLock，手动 Run 进行中时等待而
+不是报错；只在 dae 运行且运行配置与数据库不一致时重载。数据库是唯一事实源，
+其他已保存未应用的改动随之一并生效。重载失败时 dae 保留上一代配置，数据库
+不回滚，失败原因写入相关订阅的 status。
+
+测试：go generate ./... 后 go test -tags dae_stub_ebpf ./graphql/service/config/
+
+diff --git a/graphql/service/config/apply.go b/graphql/service/config/apply.go
+new file mode 100644
+index 0000000..668f253
+--- /dev/null
++++ b/graphql/service/config/apply.go
+@@ -0,0 +1,88 @@
++/*
++ * SPDX-License-Identifier: AGPL-3.0-only
++ * Copyright (c) 2023, daeuniverse Organization <team@v2raya.org>
++ */
++
++package config
++
++import (
++	"context"
++	"sync"
++
++	"github.com/daeuniverse/dae-wing/db"
++	"github.com/daeuniverse/dae-wing/graphql/service/general"
++	"github.com/sirupsen/logrus"
++)
++
++// Refreshing a subscription only rewrites its nodes in the database. The
++// applier makes refreshed nodes take effect: requests coalesce, so refreshes
++// that land while an apply is pending or running cause exactly one more
++// reload, which reads the latest database. The database is the source of
++// truth, so the reload also carries any other saved but unapplied change.
++var (
++	applyMu      sync.Mutex
++	applyPending = map[uint]struct{}{}
++	applyWake    = make(chan struct{}, 1)
++	applierOnce  sync.Once
++
++	// applyRunningFunc performs one apply; tests replace it.
++	applyRunningFunc = applyRunning
++)
++
++// RequestApply schedules a reload of the running config after subscription
++// subID was refreshed. It never blocks.
++func RequestApply(subID uint) {
++	applierOnce.Do(func() { go applier() })
++	applyMu.Lock()
++	applyPending[subID] = struct{}{}
++	applyMu.Unlock()
++	select {
++	case applyWake <- struct{}{}:
++	default:
++	}
++}
++
++func applier() {
++	for range applyWake {
++		applyMu.Lock()
++		ids := make([]uint, 0, len(applyPending))
++		for id := range applyPending {
++			ids = append(ids, id)
++		}
++		clear(applyPending)
++		applyMu.Unlock()
++
++		ctx := context.Background()
++		err := applyRunningFunc(ctx)
++		if err == nil {
++			continue
++		}
++		// The refresh itself succeeded and cleared the status; record why
++		// its nodes are not in effect. dae keeps the previous generation.
++		logrus.Errorf("apply refreshed subscriptions: %v", err)
++		if qErr := db.DB(ctx).Model(&db.Subscription{}).Where("id in ?", ids).
++			UpdateColumn("status", "refreshed but not applied: "+err.Error()).Error; qErr != nil {
++			logrus.Errorf("record apply failure: %v", qErr)
++		}
++	}
++}
++
++// applyRunning reloads dae from the database when dae is running and the
++// running config no longer matches it. A manual Run in progress is waited for.
++func applyRunning(ctx context.Context) error {
++	runLock.Lock()
++	defer runLock.Unlock()
++	modified, err := (&general.DaeResolver{Ctx: ctx}).Modified()
++	if err != nil {
++		return err
++	}
++	if !modified {
++		return nil
++	}
++	tx := db.BeginTx(ctx)
++	if _, err = run(tx, false); err != nil {
++		tx.Rollback()
++		return err
++	}
++	return tx.Commit().Error
++}
+diff --git a/graphql/service/config/apply_test.go b/graphql/service/config/apply_test.go
+new file mode 100644
+index 0000000..2651ea1
+--- /dev/null
++++ b/graphql/service/config/apply_test.go
+@@ -0,0 +1,89 @@
++package config
++
++import (
++	"context"
++	"errors"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/daeuniverse/dae-wing/db"
++)
++
++// stubApply replaces the apply step and restores it after the test.
++func stubApply(t *testing.T, f func(context.Context) error) {
++	t.Helper()
++	old := applyRunningFunc
++	applyRunningFunc = f
++	t.Cleanup(func() { applyRunningFunc = old })
++}
++
++func waitFor(t *testing.T, cond func() bool) {
++	t.Helper()
++	deadline := time.Now().Add(5 * time.Second)
++	for !cond() {
++		if time.Now().After(deadline) {
++			t.Fatal("condition not reached")
++		}
++		time.Sleep(10 * time.Millisecond)
++	}
++}
++
++func TestRequestApplyCoalesces(t *testing.T) {
++	var calls atomic.Int32
++	release := make(chan struct{})
++	stubApply(t, func(context.Context) error {
++		if calls.Add(1) == 1 {
++			<-release
++		}
++		return nil
++	})
++	RequestApply(1)
++	waitFor(t, func() bool { return calls.Load() == 1 })
++	for id := uint(2); id < 20; id++ {
++		RequestApply(id)
++	}
++	close(release)
++	waitFor(t, func() bool { return calls.Load() == 2 })
++	time.Sleep(100 * time.Millisecond)
++	if n := calls.Load(); n != 2 {
++		t.Fatalf("applies=%d, want one running plus one coalesced", n)
++	}
++}
++
++func TestApplyFailureRecordsStatus(t *testing.T) {
++	if err := db.InitDatabase(t.TempDir()); err != nil {
++		t.Fatal(err)
++	}
++	d := db.DB(context.Background())
++	sub := db.Subscription{Link: "https://example.com/sub"}
++	if err := d.Create(&sub).Error; err != nil {
++		t.Fatal(err)
++	}
++	stubApply(t, func(context.Context) error { return errors.New("reload rejected") })
++	RequestApply(sub.ID)
++	waitFor(t, func() bool {
++		var m db.Subscription
++		return d.First(&m, sub.ID).Error == nil && strings.Contains(m.Status, "not applied: reload rejected")
++	})
++}
++
++func TestApplyWaitsForManualRun(t *testing.T) {
++	if err := db.InitDatabase(t.TempDir()); err != nil {
++		t.Fatal(err)
++	}
++	runLock.Lock()
++	done := make(chan error, 1)
++	go func() { done <- applyRunning(context.Background()) }()
++	select {
++	case <-done:
++		runLock.Unlock()
++		t.Fatal("apply did not wait for the manual run")
++	case <-time.After(100 * time.Millisecond):
++	}
++	runLock.Unlock()
++	if err := <-done; err != nil {
++		t.Fatalf("apply while dae is not running: %v", err)
++	}
++}
+diff --git a/graphql/service/config/mutation_utils.go b/graphql/service/config/mutation_utils.go
+index 17e7416..1f5d2ec 100644
+--- a/graphql/service/config/mutation_utils.go
++++ b/graphql/service/config/mutation_utils.go
+@@ -263,6 +263,11 @@ func Run(d *gorm.DB, noLoad bool) (n int32, err error) {
+ 		return 0, fmt.Errorf("the last request didn't complete; make a cup of tea and take a break")
+ 	}
+ 	defer runLock.Unlock()
++	return run(d, noLoad)
++}
++
++// run loads the selected config into dae; the caller holds runLock.
++func run(d *gorm.DB, noLoad bool) (n int32, err error) {
+ 	//// Dry run.
+ 	if noLoad {
+ 		ch := make(chan error)
+diff --git a/graphql/service/subscription/mutation_utils.go b/graphql/service/subscription/mutation_utils.go
+index ebc5ea2..d6bbfe4 100644
+--- a/graphql/service/subscription/mutation_utils.go
++++ b/graphql/service/subscription/mutation_utils.go
+@@ -15,6 +15,7 @@ import (
+ 
+ 	"github.com/daeuniverse/dae-wing/common"
+ 	"github.com/daeuniverse/dae-wing/db"
++	"github.com/daeuniverse/dae-wing/graphql/service/config"
+ 	"github.com/daeuniverse/dae-wing/graphql/internal"
+ 	"github.com/daeuniverse/dae-wing/graphql/service/node"
+ 	"github.com/daeuniverse/dae/common/subscription"
+@@ -241,8 +242,9 @@ func Update(ctx context.Context, _id graphql.ID) (r *Resolver, err error) {
+ 	return &Resolver{Subscription: m}, nil
+ }
+ 
+-// UpdateById refreshes one subscription and records the outcome in its
+-// status, so a failed scheduled refresh is visible instead of only logged.
++// UpdateById refreshes one subscription, records the outcome in its status so
++// a failed scheduled refresh is visible instead of only logged, and asks for
++// the refreshed nodes to be applied to the running config.
+ func UpdateById(ctx context.Context, subId uint) (sub *db.Subscription, err error) {
+ 	sub, err = updateById(ctx, subId)
+ 	status := ""
+@@ -255,6 +257,9 @@ func UpdateById(ctx context.Context, subId uint) (sub *db.Subscription, err erro
+ 	if sub != nil {
+ 		sub.Status = status
+ 	}
++	if err == nil {
++		config.RequestApply(subId)
++	}
+ 	return sub, err
+ }
+ 
