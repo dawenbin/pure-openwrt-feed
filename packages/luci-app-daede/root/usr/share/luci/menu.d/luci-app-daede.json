@@ -27,6 +27,14 @@
 			"path": "daede/converter"
 		}
 	},
+	"admin/services/daede/chain": {
+		"title": "链式节点",
+		"order": 25,
+		"action": {
+			"type": "view",
+			"path": "daede/chain"
+		}
+	},
 	"admin/services/daede/updates": {
 		"title": "Updates",
 		"order": 30,

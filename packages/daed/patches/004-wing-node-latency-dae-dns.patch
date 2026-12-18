@@ -1,0 +1,54 @@
+节点延迟测试使用 dae 自身的 DNS 路由，避免测速 API 的节点域名走系统解析器
+（例如在路由器的 netns 中落到 [::1]:53，导致全部节点被误判为 DNS 失败）。
+这与 daed 实际运行时拨节点的解析路径一致；链式节点的端到端测速也依赖它。
+
+diff --git a/graphql/service/node/latency_mutation_utils.go b/graphql/service/node/latency_mutation_utils.go
+index 9d9fecb..6fccca2 100644
+--- a/graphql/service/node/latency_mutation_utils.go
++++ b/graphql/service/node/latency_mutation_utils.go
+@@ -17,6 +17,7 @@ import (
+ 	"github.com/daeuniverse/dae-wing/dae"
+ 	"github.com/daeuniverse/dae-wing/db"
+ 	"github.com/daeuniverse/dae/common/netutils"
++	"github.com/daeuniverse/dae/component/daedns"
+ 	dialer "github.com/daeuniverse/dae/component/outbound/dialer"
+ 	"github.com/daeuniverse/outbound/protocol/direct"
+ 	"github.com/graph-gophers/graphql-go"
+@@ -30,6 +31,9 @@ func TestLatencies(ctx context.Context, ids *[]graphql.ID) ([]*LatencyResolver,
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	if option.DaeDNS != nil {
++		defer option.DaeDNS.Close()
++	}
+ 
+ 	nodes, err := latencyProbeNodes(ctx, ids)
+ 	if err != nil {
+@@ -70,7 +74,13 @@ func latencyProbeOption(ctx context.Context) (*dialer.GlobalOption, error) {
+ 		return nil, q.Error
+ 	}
+ 
+-	parsedConfig, err := dae.ParseConfig(&configModel.Global, nil, nil)
++	var dnsModel db.Dns
++	q = db.DB(ctx).Where("selected = ?", true).First(&dnsModel)
++	if q.Error != nil {
++		return nil, q.Error
++	}
++
++	parsedConfig, err := dae.ParseConfig(&configModel.Global, &dnsModel.Dns, nil)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -84,6 +94,12 @@ func latencyProbeOption(ctx context.Context) (*dialer.GlobalOption, error) {
+ 	option := dialer.NewGlobalOption(&parsedConfig.Global, log)
+ 	directDialers := direct.NewDirectDialers(parsedConfig.Global.FallbackResolver)
+ 	option.SetRuntimeDependencies(directDialers.Symmetric, directDialers.Fullcone, netutils.NewSystemDNSResolver(fallbackResolver))
++	option.DaeDNS, err = daedns.NewWithOption(log, &parsedConfig.Global, &parsedConfig.Dns, &daedns.NewOption{
++		DirectDialer: directDialers.Symmetric,
++	})
++	if err != nil {
++		return nil, err
++	}
+ 	return option, nil
+ }
+ 
