@@ -28,6 +28,13 @@ echo "=== feeds ==="
 # base 提供 bpf-headers、ca-bundle，packages 提供 golang 构建框架，luci 提供 luci.mk 与 po2lmo；
 # 提交都取自 SDK 的 feeds.conf.default，其余 feed 用不到
 grep -E '^src-git (--root=package )?(base|packages|luci) ' feeds.conf.default > feeds.conf
+# CI 出口到 git.openwrt.org 的大流量 clone 会间歇性 TLS EOF；使用 openwrt 官方组织在
+# GitHub 的同提交镜像。三个 commit 仍与 SDK feeds.conf.default 中钉住的值完全一致。
+sed -i \
+	-e 's#https://git.openwrt.org/openwrt/openwrt.git#https://github.com/openwrt/openwrt.git#' \
+	-e 's#https://git.openwrt.org/feed/packages.git#https://github.com/openwrt/packages.git#' \
+	-e 's#https://git.openwrt.org/project/luci.git#https://github.com/openwrt/luci.git#' \
+	feeds.conf
 # 放进 SDK 目录再 link：路径落在 TOPDIR 下时，包元数据的 origin 才是 pure/<包>，
 # 而不是容器内绝对路径
 rm -rf pure
