@@ -237,7 +237,7 @@ return view.extend({
 		function renderList() {
 			while (chainBody.firstChild) chainBody.removeChild(chainBody.firstChild);
 			while (testBody.firstChild) testBody.removeChild(testBody.firstChild);
-			stateLine.textContent = 'node 组 VLESS 节点 ' + state.jumps.length + ' 个；链式节点 ' + state.chain.length + ' 个。';
+			stateLine.textContent = '全部订阅 VLESS 节点 ' + state.jumps.length + ' 个；链式节点 ' + state.chain.length + ' 个。';
 			if (!state.chain.length) {
 				chainBody.appendChild(E('p', { 'class': 'dd-meta' }, '还没有链式节点。填入固定 SOCKS5 落地和地区后生成候选。'));
 			} else {
@@ -261,7 +261,7 @@ return view.extend({
 			if (Object.keys(state.tests).length) {
 				let ok = 0;
 				Object.keys(state.tests).forEach(function(id) { if (state.tests[id].alive) ok++; });
-				testBody.appendChild(E('p', { 'class': 'dd-meta' }, '最近测速：' + ok + '/' + state.chain.length + ' 个存活（1.5 秒 HTTP 端到端检查）。'));
+				testBody.appendChild(E('p', { 'class': 'dd-meta' }, '最近测速：' + ok + '/' + state.chain.length + ' 个存活（5 秒 HTTP 端到端检查）。'));
 			}
 			retestButton.disabled = state.busy || !state.chain.length;
 			removeButton.disabled = state.busy || !state.chain.length;
@@ -271,18 +271,18 @@ return view.extend({
 		async function refreshState() {
 			const data = await Promise.all([
 				api('query{group(name:"home"){id policy nodes{id name protocol tag link} subscriptions{matchedCount}}}'),
-				api('query{group(name:"node"){id nodes{id name protocol link} subscriptions{matchedNodes{id name protocol link}}}}'),
+				api('query{subscriptions{id tag nodes(first:1000){edges{id name protocol link}}}}}'),
 				api('query{nodes(first:1000){edges{id name protocol tag link}}}')
 			]);
 			state.home = data[0].group;
-			const nodeGroup = data[1].group;
 			state.all = data[2].nodes.edges;
 			state.chain = chainNodesFrom(state.all);
 			const jumps = [];
-			(nodeGroup.nodes || []).forEach(function(n) { jumps.push(n); });
-			(nodeGroup.subscriptions || []).forEach(function(s) { (s.matchedNodes || []).forEach(function(n) { jumps.push(n); }); });
+			(data[1].subscriptions || []).forEach(function(subscription) {
+				((subscription.nodes || {}).edges || []).forEach(function(n) { jumps.push(n); });
+			});
 			state.jumps = uniqueNodes(jumps).filter(function(n) {
-				return n.link && n.protocol === 'vless';
+				return n.link && n.protocol === 'vless' && !/套餐到期|距离下次重置|剩余流量/.test(n.name || '');
 			});
 			if (!landingInput.value && state.chain.length)
 				landingInput.value = landingFromLink(state.chain[0].link);
@@ -306,18 +306,20 @@ return view.extend({
 
 		async function removeChain() {
 			if (!state.chain.length) return;
-			if (!window.confirm('确定删除全部 ' + state.chain.length + ' 个链式节点？home 组会暂时回退到 justmysocks 订阅。'))
+			if (!window.confirm('确定删除全部 ' + state.chain.length + ' 个链式节点？如果它们曾被手动加入 home，也会从 home 移除。'))
 				return;
 			setBusy(true);
 			setStatus('正在移除链式节点并应用…');
 			try {
 				const ids = state.chain.map(function(n) { return n.id; });
+				const hadHome = (state.home.nodes || []).some(function(n) { return ids.indexOf(n.id) >= 0; });
 				await api('mutation($id:ID!,$nodeIDs:[ID!]!){groupDelNodes(id:$id,nodeIDs:$nodeIDs)}', { id: state.home.id, nodeIDs: ids });
 				await api('mutation($ids:[ID!]!){removeNodes(ids:$ids)}', { ids: ids });
-				await api('mutation{run(dry:false)}');
+				if (hadHome)
+					await api('mutation{run(dry:false)}');
 				state.tests = {};
 				await refreshState();
-				setStatus('已移除链式节点并应用。', 'ok');
+				setStatus(hadHome ? '已移除链式节点并从 home 摘除、应用。' : '已移除链式节点。', 'ok');
 			} catch (error) {
 				setStatus(error.message || String(error), 'err');
 			} finally {
@@ -335,16 +337,8 @@ return view.extend({
 				state.tests = {};
 				results.testNodeLatencies.forEach(function(r) { state.tests[r.id] = r; });
 				const alive = results.testNodeLatencies.filter(function(r) { return r.alive; }).map(function(r) { return r.id; });
-				const homeIds = (state.home.nodes || []).map(function(n) { return n.id; });
-				const missing = alive.filter(function(id) { return homeIds.indexOf(id) < 0; });
-				if (missing.length) {
-					await api('mutation($id:ID!,$nodeIDs:[ID!]!){groupAddNodes(id:$id,nodeIDs:$nodeIDs)}', { id: state.home.id, nodeIDs: missing });
-					await api('mutation{run(dry:false)}');
-					await refreshState();
-				} else {
-					renderList();
-				}
-				setStatus('测速完成：' + alive.length + '/' + state.chain.length + ' 存活' + (missing.length ? '，已把新存活节点加入 home。' : '。'), 'ok');
+				renderList();
+				setStatus('测速完成：' + alive.length + '/' + state.chain.length + ' 存活。节点未加入任何分组，请在 daed 面板手动拖入 home。', 'ok');
 			} catch (error) {
 				setStatus(error.message || String(error), 'err');
 			} finally {
@@ -373,20 +367,23 @@ return view.extend({
 			window.localStorage.setItem('luci-app-daede.chain.count', String(count));
 
 			setBusy(true);
-			setStatus('正在读取 node 组候选…');
+			setStatus('正在读取全部订阅候选…');
 			try {
 				await refreshState();
 				const candidates = candidateJumps(region, count);
 				if (!candidates.length)
-					throw new Error('node 组里没有可用的 VLESS 跳板候选。');
+					throw new Error('全部订阅里没有可用的 VLESS 跳板候选。');
 				if (state.chain.length && !window.confirm('将删除现有 ' + state.chain.length + ' 个链式节点，再导入 ' + candidates.length + ' 个新候选。继续？')) {
 					setStatus('已取消。');
 					return;
 				}
 				if (state.chain.length) {
 					const oldIds = state.chain.map(function(n) { return n.id; });
+					const hadHome = (state.home.nodes || []).some(function(n) { return oldIds.indexOf(n.id) >= 0; });
 					await api('mutation($id:ID!,$nodeIDs:[ID!]!){groupDelNodes(id:$id,nodeIDs:$nodeIDs)}', { id: state.home.id, nodeIDs: oldIds });
 					await api('mutation($ids:[ID!]!){removeNodes(ids:$ids)}', { ids: oldIds });
+					if (hadHome)
+						await api('mutation{run(dry:false)}');
 				}
 				const stamp = Date.now().toString(36);
 				const args = candidates.map(function(node, index) {
@@ -404,11 +401,8 @@ return view.extend({
 				state.tests = {};
 				testResult.testNodeLatencies.forEach(function(r) { state.tests[r.id] = r; });
 				const alive = testResult.testNodeLatencies.filter(function(r) { return r.alive; }).map(function(r) { return r.id; });
-				if (alive.length)
-					await api('mutation($id:ID!,$nodeIDs:[ID!]!){groupAddNodes(id:$id,nodeIDs:$nodeIDs)}', { id: state.home.id, nodeIDs: alive });
-				await api('mutation{run(dry:false)}');
 				await refreshState();
-				setStatus('已导入 ' + ids.length + ' 个候选，测速存活 ' + alive.length + ' 个并加入 home。' + (errors.length ? ' 失败：' + errors.join('; ') : ''), alive.length ? 'ok' : 'err');
+				setStatus('已导入 ' + ids.length + ' 个链式节点，测速存活 ' + alive.length + ' 个；未加入任何分组，请在 daed 面板手动拖入 home。' + (errors.length ? ' 失败：' + errors.join('; ') : ''), alive.length ? 'ok' : 'err');
 			} catch (error) {
 				setStatus(error.message || String(error), 'err');
 				try { await refreshState(); } catch (e) {}
@@ -434,7 +428,7 @@ return view.extend({
 			E('style', {}, styles.CSS),
 			E('div', { 'class': 'dd-card' }, [
 				E('h4', { 'class': 'dd-card-title' }, '链式节点'),
-				E('p', { 'class': 'dd-settings-descr' }, '固定一个 SOCKS5 落地，自动从 node 组挑选 VLESS 跳板并拼接成“落地->跳板”链，给 home 组提供多条同落地的候选链路。'),
+				E('p', { 'class': 'dd-settings-descr' }, '固定一个 SOCKS5 落地，自动从全部订阅挑选 VLESS 跳板并拼接成“落地->跳板”链，生成独立链式节点；是否拖入 home 由你在 daed 面板决定。'),
 				E('div', { 'class': 'cbi-value' }, [ E('label', { 'class': 'cbi-value-title' }, '固定 SOCKS5 落地链接'), E('div', { 'class': 'cbi-value-field' }, landingInput) ]),
 				E('div', { 'class': 'cbi-value' }, [ E('label', { 'class': 'cbi-value-title' }, '落地地区关键词'), E('div', { 'class': 'cbi-value-field' }, regionInput) ]),
 				E('div', { 'class': 'cbi-value' }, [ E('label', { 'class': 'cbi-value-title' }, '候选跳板数量'), E('div', { 'class': 'cbi-value-field' }, countInput) ]),

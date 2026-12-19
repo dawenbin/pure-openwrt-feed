@@ -1,0 +1,84 @@
+链式节点的地址是 `落地host->跳板host`，控制面 DNS 的 AddressHost 过去只按整串
+`SplitHostPort` 解析，结果为空：DaeDNS 不把它当控制面主机，改走普通请求规则，
+链式测速与拨号会因 DoT 解析超时而失败。把 `->` 拆开，保留每个 hop 的域名，
+并让 sameDNSHost 匹配任一跳。
+
+同时把节点延迟测试的 HTTP 端到端超时从 1.5s 放宽到 5s：链式接入要先做 VLESS
+与 SOCKS5 两次握手，1.5s 会把实际可用的链误判为 timeout。
+
+diff --git a/dae-core/component/daedns/router.go b/dae-core/component/daedns/router.go
+index 761e3c9..665e8b0 100644
+--- a/dae-core/component/daedns/router.go
++++ b/dae-core/component/daedns/router.go
+@@ -735,12 +735,18 @@ func subscriptionHost(link string) string {
+ }
+ 
+ func sameDNSHost(a, b string) bool {
+-	a = strings.TrimSuffix(a, ".")
+-	b = strings.TrimSuffix(b, ".")
++	a = strings.TrimSpace(strings.TrimSuffix(a, "."))
+ 	if a == "" || b == "" {
+ 		return false
+ 	}
+-	return strings.EqualFold(a, b)
++	// Chained node addresses may carry several hostnames joined by "->".
++	for _, host := range strings.Split(b, "->") {
++		host = strings.TrimSpace(strings.TrimSuffix(host, "."))
++		if host != "" && strings.EqualFold(a, host) {
++			return true
++		}
++	}
++	return false
+ }
+ 
+ type resolvingDialer struct {
+diff --git a/dae-core/component/outbound/dialer/register.go b/dae-core/component/outbound/dialer/register.go
+index 901875a..56a1a6e 100644
+--- a/dae-core/component/outbound/dialer/register.go
++++ b/dae-core/component/outbound/dialer/register.go
+@@ -151,14 +151,23 @@ func needsStickyIpCaching(addr string) bool {
+ }
+ 
+ func controlPlaneAddressHost(addr string) string {
+-	host, _, err := stickyip.SplitHostPort(addr)
+-	if err != nil {
+-		return ""
+-	}
+-	if ip := net.ParseIP(host); ip != nil {
+-		return ""
++	// A chained link (e.g. socks5->vless) joins the hop addresses with "->".
++	// Keep every hostname so DaeDNS treats all hops as control-plane hosts.
++	seen := make(map[string]struct{})
++	var hosts []string
++	for _, hop := range strings.Split(addr, "->") {
++		host, _, err := stickyip.SplitHostPort(strings.TrimSpace(hop))
++		if err != nil || host == "" || net.ParseIP(host) != nil {
++			continue
++		}
++		key := strings.ToLower(host)
++		if _, ok := seen[key]; ok {
++			continue
++		}
++		seen[key] = struct{}{}
++		hosts = append(hosts, host)
+ 	}
+-	return host
++	return strings.Join(hosts, "->")
+ }
+ 
+ // normalizeShadowTLSPluginOptions normalizes shadow-tls SIP003 plugin options in ss links.
+diff --git a/graphql/service/node/latency_probe.go b/graphql/service/node/latency_probe.go
+index ba09998..b431512 100644
+--- a/graphql/service/node/latency_probe.go
++++ b/graphql/service/node/latency_probe.go
+@@ -13,7 +13,9 @@ import (
+ 	"github.com/daeuniverse/outbound/netproxy"
+ )
+ 
+-const latencyProbeTimeout = 1500 * time.Millisecond
++// Chained nodes need a VLESS handshake plus a SOCKS5 handshake before the HTTP
++// check, so the old 1.5s budget falsely marked valid chains as timeout.
++const latencyProbeTimeout = 5 * time.Second
+ 
+ type latencyProbeResult struct {
+ 	Alive     bool
