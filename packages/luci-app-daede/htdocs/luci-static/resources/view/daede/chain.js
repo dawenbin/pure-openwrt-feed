@@ -767,13 +767,21 @@ return view.extend({
 				? ('测所选跳板 (' + selectedJumpRows.length + ')')
 				: ('测当前列表 (' + visibleJumpRows.length + ')');
 
+			const unbuiltSelectedCount = selectedJumpRows.filter(function(r) { return !r.chainNode; }).length;
+			const builtSelectedCount = selectedJumpRows.length - unbuiltSelectedCount;
 			buildChainBtn.style.display = state.viewMode === 'all' ? '' : 'none';
 			buildChainBtn.disabled = state.busy || !selectedJumpRows.length;
-			buildChainBtn.textContent = selectedJumpRows.length
-				? ('建链并实测路由 (' + selectedJumpRows.length + ')')
-				: '建链并实测路由';
+			if (!selectedJumpRows.length) {
+				buildChainBtn.textContent = '建链并实测路由';
+			} else if (unbuiltSelectedCount === 0) {
+				buildChainBtn.textContent = '重测所选链 (' + builtSelectedCount + ')';
+			} else if (builtSelectedCount > 0) {
+				buildChainBtn.textContent = '补建 ' + unbuiltSelectedCount + ' 条并实测 (' + selectedJumpRows.length + ')';
+			} else {
+				buildChainBtn.textContent = '建链并实测 (' + unbuiltSelectedCount + ')';
+			}
 
-			retestChainsBtn.style.display = chainedCount ? '' : 'none';
+			retestChainsBtn.style.display = (state.viewMode !== 'all' && chainedCount) ? '' : 'none';
 			retestChainsBtn.disabled = state.busy || !chainedCount;
 			retestChainsBtn.textContent = selectedChainRows.length
 				? ('重测所选链 (' + selectedChainRows.length + ')')
@@ -786,9 +794,11 @@ return view.extend({
 			pruneDeadBtn.style.display = currentDeadChains.length ? '' : 'none';
 			pruneDeadBtn.disabled = state.busy || !currentDeadChains.length;
 			pruneDeadBtn.textContent = '清理死链 (' + currentDeadChains.length + ')';
+			pruneDeadBtn.title = '仅删除实测不可用的链式节点，不影响原始订阅跳板';
 			delChainsBtn.style.display = selectedChainRows.length ? '' : 'none';
 			delChainsBtn.disabled = state.busy || !selectedChainRows.length;
 			delChainsBtn.textContent = '删除所选链 (' + selectedChainRows.length + ')';
+			delChainsBtn.title = '仅删除所选的链式节点，不影响原始订阅跳板';
 
 			// Render table while preserving scroll position across checkbox toggles
 			const prevScrollTop = tableWrap.scrollTop;
@@ -1337,7 +1347,7 @@ return view.extend({
 				return;
 			}
 			const inHomeN = guard.homeRemoveIds.length;
-			const confirmText = '确定' + desc + '（共 ' + unique.length + ' 条链式节点）？'
+			const confirmText = '确定' + desc + '（共 ' + unique.length + ' 条链式节点，仅删链式副本、不影响原始订阅跳板）？'
 				+ (inHomeN ? ('其中 ' + inHomeN + ' 条已在 home 分组，将同步摘除并重载 daed（局域网 IPv4 短暂断网数秒）。') : '这些节点未在 home 中，不会重载 daed 或断网。');
 			if (!window.confirm(confirmText))
 				return;
@@ -1429,7 +1439,19 @@ return view.extend({
 			probeJumpRows(visible, '当前列表跳板延迟与出口地区');
 		});
 
-		buildChainBtn.addEventListener('click', buildAndTestSelected);
+		buildChainBtn.addEventListener('click', function() {
+			const snap = buildModelSnapshot();
+			const byKey = {};
+			snap.rows.forEach(function(r) { byKey[r.rowKey] = r; });
+			const chosen = Object.keys(state.selectedRowKeys)
+				.map(function(k) { return byKey[k]; })
+				.filter(function(r) { return r && r.jump && !r.isDuplicate; });
+			if (chosen.length && chosen.every(function(r) { return !!r.chainNode; })) {
+				retestChains();
+				return;
+			}
+			buildAndTestSelected();
+		});
 		retestChainsBtn.addEventListener('click', retestChains);
 		addHomeBtn.addEventListener('click', addSelectedToHome);
 		delHomeBtn.addEventListener('click', removeSelectedFromHome);
