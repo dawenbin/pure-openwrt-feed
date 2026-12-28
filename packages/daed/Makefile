@@ -14,7 +14,10 @@
 #     不再经系统解析器与代理路由，刷新结果写入订阅 status；patches/003：刷新成功后自动重载
 #     运行中的配置（合并排队，等待手动应用完成，失败保留上一代配置）；patches/004：节点延迟
 #     测速复用 selected dns 的 DaeDNS 路由，避免测速时节点域名落到系统解析器；patches/005：
-#     链式节点多 hop 的 AddressHost 分别经 DaeDNS 解析，并把端到端测速超时放宽到 5 秒
+#     链式节点多 hop 的 AddressHost 分别经 DaeDNS 解析，并把端到端测速超时放宽到 5 秒；
+#     patches/006：默认 Cloudflare 测速改发 /cdn-cgi/trace 同步拿回真实出口 IP/国家/机房，
+#     IPv4 优先短路避免纯 IPv4 节点白等 IPv6 超时，nodeLatencies 支持 cachedOnly 只读缓存并
+#     修复 refreshLatencyCache 的 DaeDNS 泄漏
 #   2 去掉 +kmod-xdp-sockets-diag：官方 OpenWrt x86/64 没有这个 kmod（ImmortalWrt 才有），
 #     保留它 apk 会因依赖无法解析而拒绝安装；dae 运行时也不需要它
 #   3 加上 vmlinux-btf：dae 的 CO-RE eBPF 必须有内核 BTF，官方内核没有
@@ -36,7 +39,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=daed
 PKG_VERSION:=2.1.1
-PKG_RELEASE:=9
+PKG_RELEASE:=10
 
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL:=https://github.com/daeuniverse/dae-wing.git

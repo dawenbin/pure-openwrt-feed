@@ -9,62 +9,97 @@
 'require view.daede.daed-session as daedSession';
 'require view.daede.styles as styles';
 
+const EXIT_CACHE_KEY = 'luci-app-daede.chain.exitCache.v1';
+const EXIT_CACHE_TTL_MS = 30 * 24 * 3600 * 1000;
+const EXIT_CACHE_LIMIT = 500;
+
 const CHAIN_CSS = [
-	'.dd-chain{width:100%!important;max-width:1180px;margin:0 auto}',
-	'.dd-chain-card{padding:14px 16px;margin-bottom:10px}',
+	':root{--dd-th-bg:#f2f4f7;--dd-th-fg:#525866;--dd-banner-bg:rgba(194,119,42,.10)}',
+	'@media (prefers-color-scheme:dark){:root{--dd-th-bg:#25272b;--dd-th-fg:#adb5bd;--dd-banner-bg:rgba(194,119,42,.16)}}',
+	'html[data-darkmode="true"],html[data-theme="dark"],html[data-bs-theme="dark"],body.dark,body.dark-mode{--dd-th-bg:#25272b;--dd-th-fg:#adb5bd;--dd-banner-bg:rgba(194,119,42,.16)}',
+	'html[data-darkmode="false"],html[data-theme="light"],html[data-bs-theme="light"]{--dd-th-bg:#f2f4f7;--dd-th-fg:#525866;--dd-banner-bg:rgba(194,119,42,.10)}',
+	'.dd-chain{width:100%!important;max-width:1240px;margin:0 auto}',
+	'.dd-chain-card{padding:12px 15px;margin-bottom:9px}',
 	'.dd-chain-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px}',
 	'.dd-chain-head .dd-card-title{margin:0}',
-	'.dd-chain-form{display:grid;grid-template-columns:140px minmax(0,1fr);gap:8px 12px;align-items:center}',
-	'.dd-chain-label{font-size:12px;font-weight:500;opacity:.82}',
+	'.dd-chain-landing-grid{display:grid;grid-template-columns:minmax(0,1fr) 210px;gap:8px 10px;align-items:center}',
+	'.dd-chain-field{display:flex;flex-direction:column;gap:4px;min-width:0}',
+	'.dd-chain-field-label{font-size:11px;font-weight:600;opacity:.62}',
 	'.dd-chain-secret-row{display:flex;align-items:center;gap:6px}',
-	'.dd-chain-input{box-sizing:border-box;width:100%;min-width:0;height:32px!important;min-height:32px!important;padding:4px 9px!important;border:1px solid rgba(128,128,128,.3)!important;border-radius:6px!important;background:transparent!important;color:inherit!important;font-size:12px!important;margin:0!important;box-shadow:none!important}',
-	'.dd-chain-input:focus{border-color:rgba(74,160,101,.7)!important;outline:0;box-shadow:0 0 0 2px rgba(74,160,101,.14)!important}',
-	'.dd-chain-num{width:64px!important;flex:0 0 64px;text-align:center}',
-	'.dd-chain-status{margin-top:8px;font-size:11.5px;min-height:16px;line-height:1.45;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace}',
-	'.dd-chain-status.ok{color:#3da66a}',
-	'.dd-chain-status.err{color:#d96d6d}',
-	'.dd-chain-filters{display:flex;flex-direction:column;gap:7px;margin-bottom:9px}',
+	'.dd-chain-input{box-sizing:border-box;width:100%;min-width:0;height:31px!important;min-height:31px!important;padding:4px 9px!important;border:1px solid rgba(128,128,128,.3)!important;border-radius:6px!important;background:transparent!important;color:inherit!important;font-size:12px!important;margin:0!important;box-shadow:none!important}',
+	'.dd-chain-input:focus{border-color:rgba(74,160,101,.75)!important;outline:0;box-shadow:0 0 0 2px rgba(74,160,101,.14)!important}',
+	'.dd-chain-landing-foot{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:8px;font-size:11.5px}',
+	'.dd-chain-banner{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:8px;padding:7px 10px;border-radius:6px;border:1px solid rgba(194,119,42,.42);background:var(--dd-banner-bg);font-size:11.5px}',
+	'.dd-chain-banner-actions{display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px}',
+	'.dd-chain-tabs{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:7px;background:rgba(128,128,128,.12)}',
+	'.dd-chain-tab{display:inline-flex;align-items:center;gap:5px;padding:4px 10px!important;border:0!important;border-radius:5px!important;background:transparent!important;color:inherit!important;font-size:11.5px!important;font-weight:500;opacity:.72;cursor:pointer;white-space:nowrap}',
+	'.dd-chain-tab:hover{opacity:1;background:rgba(128,128,128,.10)!important}',
+	'.dd-chain-tab.is-active{background:#4aa065!important;color:#fff!important;opacity:1;font-weight:600}',
+	'.dd-chain-tab-cnt{font-variant-numeric:tabular-nums;opacity:.85;font-size:11px}',
+	'.dd-chain-filters{display:flex;flex-direction:column;gap:6px;margin-bottom:8px}',
 	'.dd-chain-filter-row{display:flex;align-items:center;flex-wrap:wrap;gap:6px}',
-	'.dd-chain-filter-label{font-size:11px;font-weight:600;opacity:.58;min-width:42px}',
-	'.dd-chain-chips{display:flex;flex-wrap:wrap;gap:5px;flex:1 1 auto}',
+	'.dd-chain-filter-label{font-size:11px;font-weight:600;opacity:.58;min-width:36px}',
+	'.dd-chain-chips{display:flex;flex-wrap:wrap;gap:5px;flex:1 1 auto;align-items:center}',
 	'.dd-chip{display:inline-flex;align-items:center;gap:4px;padding:3px 9px!important;border-radius:999px!important;border:1px solid rgba(128,128,128,.3)!important;background:transparent!important;color:inherit!important;font-size:11px!important;line-height:1.35!important;cursor:pointer;white-space:nowrap}',
 	'.dd-chip:hover{background:rgba(128,128,128,.12)!important}',
 	'.dd-chip.is-active{border-color:#4aa065!important;background:rgba(74,160,101,.16)!important;color:#3da66a!important;font-weight:600}',
+	'.dd-chip-probe{border-color:rgba(56,134,161,.55)!important;color:#3886a1!important}',
+	'.dd-chip-probe:hover{background:rgba(56,134,161,.12)!important}',
 	'.dd-chip-cnt{opacity:.65;font-variant-numeric:tabular-nums}',
-	'.dd-chain-search{flex:1 1 220px;max-width:360px}',
-	'.dd-chain-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px}',
+	'.dd-chain-search{flex:1 1 220px;max-width:340px}',
+	'.dd-chain-toggle{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;opacity:.82;cursor:pointer;user-select:none;white-space:nowrap;margin-left:4px}',
+	'.dd-chain-toggle input[type="checkbox"]{-webkit-appearance:checkbox!important;appearance:checkbox!important;accent-color:#4aa065;width:14px;height:14px;margin:0;cursor:pointer}',
+	'.dd-chain-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:7px;padding-top:7px;border-top:1px solid rgba(128,128,128,.14)}',
 	'.dd-chain-toolbar-right{margin-left:auto;display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px}',
-	'.dd-chain-scroll{border:1px solid rgba(128,128,128,.18);border-radius:7px;max-height:290px;overflow:auto}',
-	'.dd-chain-table{width:100%;border-collapse:collapse;font-size:12px;margin:0}',
+	'.dd-chain-status{margin-bottom:7px;font-size:11.5px;min-height:16px;line-height:1.45;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;opacity:.88}',
+	'.dd-chain-status.ok{color:#3da66a;opacity:1}',
+	'.dd-chain-status.err{color:#d96d6d;opacity:1}',
+	'.dd-chain-scroll{border:1px solid rgba(128,128,128,.2);border-radius:7px;max-height:54vh;min-height:220px;overflow:auto}',
+	'.dd-chain-table{width:100%;border-collapse:separate;border-spacing:0;font-size:12px;margin:0}',
 	'.dd-chain-table th,.dd-chain-table td{padding:6px 9px;border-bottom:1px solid rgba(128,128,128,.12);text-align:left;vertical-align:middle}',
-	'.dd-chain-table thead th{position:sticky;top:0;z-index:1;font-size:11px;font-weight:600;opacity:.75;background:rgba(128,128,128,.08);backdrop-filter:blur(4px);white-space:nowrap}',
+	'.dd-chain-table thead th{position:sticky;top:0;z-index:2;font-size:11px;font-weight:600;color:var(--dd-th-fg);background:var(--dd-th-bg)!important;white-space:nowrap;border-bottom:1px solid rgba(128,128,128,.25)}',
+	'.dd-chain-table thead th.dd-sort-th{cursor:pointer;user-select:none}',
+	'.dd-chain-table thead th.dd-sort-th:hover{color:inherit}',
+	'.dd-sort-ind{display:inline-block;margin-left:4px;font-size:10px;opacity:.38}',
+	'.dd-sort-th.is-sorted .dd-sort-ind{color:#3da66a;opacity:1}',
 	'.dd-chain-table tbody tr:last-child td{border-bottom:0}',
 	'.dd-chain-table tbody tr:hover{background:rgba(128,128,128,.06)}',
+	'.dd-chain-table tbody tr.is-in-home{background:rgba(61,166,106,.05)}',
+	'.dd-chain-table tbody tr.is-in-home:hover{background:rgba(61,166,106,.10)}',
 	'.dd-chain-table input[type="checkbox"]{-webkit-appearance:checkbox!important;appearance:checkbox!important;accent-color:#4aa065;width:15px;height:15px;margin:0;cursor:pointer;vertical-align:middle}',
-	'.dd-chain-chk{width:28px;text-align:center!important}',
+	'.dd-chain-chk{width:30px;text-align:center!important}',
 	'.dd-chain-num-col{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-variant-numeric:tabular-nums;white-space:nowrap}',
-	'.dd-chain-name{word-break:break-word}',
-	'.dd-chain-proto{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:11px;opacity:.78;white-space:nowrap}',
-	'.dd-pill{display:inline-block;padding:1px 7px;border-radius:999px;font-size:10.5px;line-height:1.4;white-space:nowrap;border:1px solid rgba(128,128,128,.28);opacity:.85}',
-	'.dd-pill-home{border-color:rgba(61,166,106,.55);background:rgba(61,166,106,.14);color:#3da66a;font-weight:600;opacity:1}',
-	'.dd-pill-done{border-color:rgba(56,134,161,.5);background:rgba(56,134,161,.12);color:#3886a1;margin-left:6px;opacity:1}',
-	'.dd-pill-idle{opacity:.55}',
+	'.dd-chain-node-main{font-weight:500;word-break:break-word;line-height:1.35}',
+	'.dd-chain-node-sub{font-size:10.5px;opacity:.6;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;margin-top:1px}',
+	'.dd-pill{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:999px;font-size:10.5px;line-height:1.4;white-space:nowrap;border:1px solid rgba(128,128,128,.3)}',
+	'.dd-pill-probed{border-color:rgba(56,134,161,.55);background:rgba(56,134,161,.14);color:#4ba3c3;font-weight:600}',
+	'.dd-pill-name{border-style:dashed;opacity:.75}',
+	'.dd-pill-unknown{border-style:dashed;opacity:.55}',
+	'.dd-pill-home{border-color:rgba(61,166,106,.6);background:rgba(61,166,106,.16);color:#3da66a;font-weight:600}',
+	'.dd-pill-chained{border-color:rgba(56,134,161,.5);background:rgba(56,134,161,.12);color:#4ba3c3}',
+	'.dd-pill-warn{border-color:rgba(217,109,109,.6);background:rgba(217,109,109,.14);color:#d96d6d;font-weight:600}',
+	'.dd-pill-muted{opacity:.48;border-color:transparent;padding-left:0}',
+	'.dd-dot{width:5px;height:5px;border-radius:50%;display:inline-block;background:currentColor}',
 	'.dd-delta-good{color:#3da66a;font-weight:600}',
 	'.dd-delta-mid{color:#c2772a;font-weight:600}',
 	'.dd-delta-slow{color:#d96d6d;font-weight:600}',
 	'.dd-delta-dead{color:#d96d6d}',
-	'.dd-chain-empty{padding:16px;text-align:center;font-size:12px;opacity:.58}',
-	'@media (max-width:640px){.dd-chain-form{grid-template-columns:1fr;gap:5px}.dd-chain-toolbar-right{margin-left:0;width:100%}.dd-chain-search{max-width:none}}'
+	'.dd-chain-empty{padding:22px 16px;text-align:center;font-size:12px;opacity:.6}',
+	'@media (max-width:720px){.dd-chain-landing-grid{grid-template-columns:1fr}.dd-chain-toolbar-right{margin-left:0;width:100%}.dd-chain-search{max-width:none}}'
 ].join('');
 
-function daedEndpoint() {
-	if (window.location.protocol === 'https:')
-		return '/cgi-bin/daede-graphql';
+function daedPanelUrl() {
 	const listen = uci.get('daed', 'config', 'listen_addr') || '0.0.0.0:2023';
 	const match = String(listen).match(/:(\d+)$/);
 	const port = match ? match[1] : '2023';
 	const host = window.location.hostname.indexOf(':') >= 0 ? '[' + window.location.hostname + ']' : window.location.hostname;
-	return 'http://' + host + ':' + port + '/graphql';
+	return 'http://' + host + ':' + port + '/';
+}
+
+function daedEndpoint() {
+	if (window.location.protocol === 'https:')
+		return '/cgi-bin/daede-graphql';
+	return daedPanelUrl() + 'graphql';
 }
 
 function graphQL(endpoint, query, variables, token) {
@@ -86,6 +121,14 @@ function graphQL(endpoint, query, variables, token) {
 	});
 }
 
+function isLegacySchemaError(error) {
+	const msg = String(error && error.message || error || '');
+	return msg.indexOf('cachedOnly') >= 0
+		|| msg.indexOf('exitIp') >= 0
+		|| msg.indexOf('exitLoc') >= 0
+		|| msg.indexOf('exitColo') >= 0;
+}
+
 function dedupeIds(list) {
 	const seen = {};
 	const out = [];
@@ -98,21 +141,103 @@ function dedupeIds(list) {
 	return out;
 }
 
-function formatLatency(test) {
-	if (!test)
-		return { text: '未测速', cls: '' };
-	if (test.alive && typeof test.latencyMs === 'number')
-		return { text: test.latencyMs + ' ms', cls: 'dd-delta-good' };
-	const msg = String(test.message || '超时').slice(0, 48);
-	return { text: '不可用（' + msg + '）', cls: 'dd-delta-dead' };
+function safeGetStorage(key) {
+	try {
+		return window.localStorage.getItem(key) || '';
+	} catch (e) {
+		return '';
+	}
 }
 
-function formatDelta(row) {
+function safeSetStorage(key, value) {
+	try {
+		window.localStorage.setItem(key, value);
+	} catch (e) {}
+}
+
+function loadExitCache() {
+	try {
+		const raw = window.localStorage.getItem(EXIT_CACHE_KEY);
+		if (!raw)
+			return {};
+		const parsed = JSON.parse(raw);
+		if (!parsed || typeof parsed !== 'object')
+			return {};
+		const now = Date.now();
+		const cleaned = {};
+		Object.keys(parsed).forEach(function(k) {
+			const v = parsed[k];
+			if (v && v.exitLoc && (!v.ts || (now - v.ts) <= EXIT_CACHE_TTL_MS))
+				cleaned[k] = v;
+		});
+		return cleaned;
+	} catch (e) {
+		return {};
+	}
+}
+
+function saveExitCache(cache) {
+	try {
+		const keys = Object.keys(cache || {});
+		let out = cache || {};
+		if (keys.length > EXIT_CACHE_LIMIT) {
+			keys.sort(function(a, b) { return (cache[b].ts || 0) - (cache[a].ts || 0); });
+			out = {};
+			keys.slice(0, EXIT_CACHE_LIMIT).forEach(function(k) { out[k] = cache[k]; });
+		}
+		window.localStorage.setItem(EXIT_CACHE_KEY, JSON.stringify(out));
+	} catch (e) {}
+}
+
+function formatLatencyCell(test, emptyLabel) {
+	if (!test)
+		return { text: emptyLabel || '—', cls: '', title: '' };
+	if (test.alive && typeof test.latencyMs === 'number')
+		return { text: test.latencyMs + ' ms', cls: 'dd-delta-good', title: test.testedAt ? ('实测时间: ' + test.testedAt) : '' };
+	const summary = chainModel.summarizeProbeError(test.message);
+	return {
+		text: '不可用 · ' + summary,
+		cls: 'dd-delta-dead',
+		title: test.message ? ('原始错误: ' + test.message) : '探测超时或不可达'
+	};
+}
+
+function formatDeltaCell(row) {
 	if (row.deltaMs == null)
-		return { text: '—', cls: '' };
+		return { text: '—', cls: '', title: '' };
 	const label = row.deltaMs <= 0 ? '~0 ms' : ('+' + row.deltaMs + ' ms');
 	const tag = row.deltaTier === 'good' ? ' 近路' : (row.deltaTier === 'mid' ? ' 一般' : ' 绕路');
-	return { text: label + tag, cls: 'dd-delta-' + row.deltaTier };
+	return {
+		text: label + tag,
+		cls: 'dd-delta-' + row.deltaTier,
+		title: '跳板直连 ' + row.jumpLatencyMs + ' ms → 链式端到端 ' + row.chainLatencyMs + ' ms'
+	};
+}
+
+function formatRegionBadge(row) {
+	if (row.regionSource === 'probed' || row.regionSource === 'cached') {
+		const text = row.exitColo ? (row.region + ' · ' + row.exitColo) : row.region;
+		const tipParts = [ '实测出口地区: ' + row.region + (row.exitLoc ? (' (' + row.exitLoc + ')') : '') ];
+		if (row.exitColo)
+			tipParts.push('就近机房: ' + row.exitColo);
+		if (row.exitIp)
+			tipParts.push('出口 IP: ' + row.exitIp);
+		tipParts.push(row.regionSource === 'probed' ? '来源: 本次实测' : '来源: 本地实测缓存');
+		return E('span', { 'class': 'dd-pill dd-pill-probed', 'title': tipParts.join('\n') }, [
+			E('span', { 'class': 'dd-dot' }),
+			text
+		]);
+	}
+	if (row.regionSource === 'name') {
+		return E('span', {
+			'class': 'dd-pill dd-pill-name',
+			'title': '按节点名称推测，点击“测跳板”后将按真实出口 IP 校准'
+		}, row.region + ' · 名推');
+	}
+	return E('span', {
+		'class': 'dd-pill dd-pill-unknown',
+		'title': '节点名不含地区标识，点击“探测未知地区”或“测跳板”识别真实出口'
+	}, '其他 · 未测');
 }
 
 return view.extend({
@@ -132,14 +257,22 @@ return view.extend({
 			jumps: [],
 			jumpLookup: null,
 			tests: {},
-			selectedJumpIds: {},
-			selectedChainIds: {},
+			cachedExits: loadExitCache(),
+			selectedRowKeys: {},
+			viewMode: 'all',
 			filters: {
 				region: '',
 				subscriptionId: '',
 				protocol: '',
-				keyword: ''
+				keyword: '',
+				hideDead: false
 			},
+			sort: {
+				key: '',
+				dir: 'asc',
+				manual: false
+			},
+			legacyLatencyApi: false,
 			busy: false
 		};
 		let authPromise = null;
@@ -229,13 +362,22 @@ return view.extend({
 		const labelInput = E('input', {
 			'class': 'dd-chain-input',
 			'type': 'text',
-			'placeholder': '例如：美西住宅（可选，仅用于链式节点命名，便于识别）',
-			'value': window.localStorage.getItem('luci-app-daede.chain.label') || ''
+			'placeholder': '例如：美西住宅（可选）',
+			'value': safeGetStorage('luci-app-daede.chain.label')
 		});
-		const loginRefreshBtn = E('button', { 'class': 'cbi-button', 'type': 'button' }, '登录 / 刷新');
-		const homeMeta = E('span', { 'class': 'dd-meta' }, '');
-		const statusEl = E('div', { 'class': 'dd-chain-status' }, '');
+		const homeMetaEl = E('span', { 'class': 'dd-meta' }, '');
+		const openDaedLink = E('a', {
+			'class': 'cbi-button',
+			'href': daedPanelUrl(),
+			'target': '_blank',
+			'rel': 'noopener'
+		}, 'daed 面板');
+		const loginRefreshBtn = E('button', { 'class': 'cbi-button', 'type': 'button' }, '刷新');
+		const landingFootEl = E('div', { 'class': 'dd-chain-landing-foot' });
+		const otherLandingWrap = E('div', {});
 
+		const viewTabsEl = E('div', { 'class': 'dd-chain-tabs' });
+		const tableMetaEl = E('span', { 'class': 'dd-meta' }, '');
 		const regionChipsEl = E('div', { 'class': 'dd-chain-chips' });
 		const subRowEl = E('div', { 'class': 'dd-chain-filter-row' });
 		const subChipsEl = E('div', { 'class': 'dd-chain-chips' });
@@ -244,32 +386,21 @@ return view.extend({
 		const searchInput = E('input', {
 			'class': 'dd-chain-input dd-chain-search',
 			'type': 'text',
-			'placeholder': '细筛城市 / 线路 / 节点名（如 洛杉矶、SJC、IEPL，空格取交集）'
+			'placeholder': '搜索节点名 / 机房(LAX,NRT) / 出口 IP / 线路（空格取交集）'
 		});
-		const topNInput = E('input', {
-			'class': 'dd-chain-input dd-chain-num',
-			'type': 'number',
-			'min': '1',
-			'max': '50',
-			'value': window.localStorage.getItem('luci-app-daede.chain.topn') || '10'
-		});
-		const selectFilteredBtn = E('button', { 'class': 'cbi-button', 'type': 'button' }, '全选当前筛选');
-		const selectTopNBtn = E('button', { 'class': 'cbi-button', 'type': 'button' }, '选前 N 条');
-		const clearJumpSelBtn = E('button', { 'class': 'cbi-button', 'type': 'button' }, '清空');
-		const testJumpsBtn = E('button', { 'class': 'cbi-button', 'type': 'button' }, '先测所选跳板延迟');
-		const buildBtn = E('button', { 'class': 'cbi-button cbi-button-positive', 'type': 'button' }, '生成链式节点并测速');
-		const jumpMetaEl = E('span', { 'class': 'dd-meta' }, '');
-		const jumpTableWrap = E('div', { 'class': 'dd-chain-scroll' });
+		const hideDeadChk = E('input', { 'type': 'checkbox' });
 
-		const routeSummaryEl = E('span', { 'class': 'dd-meta' }, '');
-		const selectAliveBtn = E('button', { 'class': 'cbi-button', 'type': 'button' }, '全选存活');
-		const retestBtn = E('button', { 'class': 'cbi-button cbi-button-action', 'type': 'button' }, '重新测速（含跳板对照）');
-		const addHomeBtn = E('button', { 'class': 'cbi-button cbi-button-positive', 'type': 'button' }, '加入 home 并应用');
-		const delHomeBtn = E('button', { 'class': 'cbi-button', 'type': 'button' }, '移出 home 并应用');
-		const pruneDeadBtn = E('button', { 'class': 'cbi-button cbi-button-remove', 'type': 'button' }, '清理不可用');
-		const delSelectedBtn = E('button', { 'class': 'cbi-button cbi-button-remove', 'type': 'button' }, '删除所选');
-		const removeAllBtn = E('button', { 'class': 'cbi-button cbi-button-remove', 'type': 'button' }, '移除全部');
-		const routeTableWrap = E('div', { 'class': 'dd-chain-scroll' });
+		const selectAliveBtn = E('button', { 'class': 'cbi-button', 'type': 'button' }, '仅选存活');
+		const clearSelBtn = E('button', { 'class': 'cbi-button', 'type': 'button' }, '清空勾选');
+		const probeJumpsBtn = E('button', { 'class': 'cbi-button', 'type': 'button' }, '测跳板 (地区+T1)');
+		const buildChainBtn = E('button', { 'class': 'cbi-button cbi-button-positive', 'type': 'button' }, '建链并实测路由');
+		const retestChainsBtn = E('button', { 'class': 'cbi-button cbi-button-action', 'type': 'button' }, '重测已建链');
+		const addHomeBtn = E('button', { 'class': 'cbi-button cbi-button-positive', 'type': 'button' }, '加入 home');
+		const delHomeBtn = E('button', { 'class': 'cbi-button', 'type': 'button' }, '移出 home');
+		const pruneDeadBtn = E('button', { 'class': 'cbi-button cbi-button-remove', 'type': 'button' }, '清理死链');
+		const delChainsBtn = E('button', { 'class': 'cbi-button cbi-button-remove', 'type': 'button' }, '删除所选链');
+		const statusEl = E('div', { 'class': 'dd-chain-status' }, '');
+		const tableWrap = E('div', { 'class': 'dd-chain-scroll' });
 
 		function setStatus(message, kind) {
 			statusEl.textContent = message || '';
@@ -278,64 +409,88 @@ return view.extend({
 
 		function setBusy(busy) {
 			state.busy = busy;
-			updateButtons();
+			renderWorkbench();
 		}
 
-		function existingChainByJumpKey() {
-			const base = chainModel.landingBase(landingInput.value);
-			const map = {};
-			state.chain.forEach(function(n) {
-				if (base && chainModel.landingBase(n.link) !== base)
-					return;
-				const jlink = chainModel.extractJumpLink(n.link);
-				if (jlink) {
-					map[jlink] = n;
-					map[chainModel.stripFragment(jlink)] = n;
-				}
+		function currentLandingBase() {
+			return chainModel.landingBase(landingInput.value);
+		}
+
+		function homeNodeIds() {
+			return ((state.home && state.home.nodes) || []).map(function(n) { return n.id; });
+		}
+
+		function buildModelSnapshot() {
+			return chainModel.buildWorkbenchRows({
+				jumps: state.jumps,
+				chainNodes: state.chain,
+				jumpLookup: state.jumpLookup,
+				currentLandingBase: currentLandingBase(),
+				tests: state.tests,
+				cachedExits: state.cachedExits,
+				homeNodeIds: homeNodeIds()
 			});
-			return map;
 		}
 
-		function homeNodeIdSet() {
-			const set = {};
-			((state.home && state.home.nodes) || []).forEach(function(n) { set[n.id] = true; });
-			return set;
+		function effectiveSort(rows) {
+			if (state.sort.manual && state.sort.key)
+				return { key: state.sort.key, dir: state.sort.dir };
+			if (state.viewMode === 'chained' || state.viewMode === 'home')
+				return { key: 'ttotal', dir: 'asc' };
+			const anyTested = (rows || []).some(function(r) { return !!r.jumpTest || !!r.chainTest; });
+			return anyTested ? { key: 't1', dir: 'asc' } : { key: 'default', dir: 'asc' };
 		}
 
-		function selectedJumpList() {
-			return state.jumps.filter(function(j) { return !!state.selectedJumpIds[j.id]; });
+		function toggleSort(colKey) {
+			const cur = effectiveSort(buildModelSnapshot().rows);
+			if (cur.key === colKey) {
+				state.sort.key = colKey;
+				state.sort.dir = cur.dir === 'asc' ? 'desc' : 'asc';
+			} else {
+				state.sort.key = colKey;
+				state.sort.dir = colKey === 'status' ? 'desc' : 'asc';
+			}
+			state.sort.manual = true;
+			renderWorkbench();
 		}
 
-		function selectedChainIds() {
-			return state.chain.filter(function(n) { return !!state.selectedChainIds[n.id]; }).map(function(n) { return n.id; });
+		function persistExitFromTests(list) {
+			if (!list || !list.length)
+				return;
+			const jumpById = {};
+			state.jumps.forEach(function(j) { jumpById[j.id] = j; });
+			let changed = false;
+			const now = Date.now();
+			list.forEach(function(r) {
+				if (!r || !r.id || !r.exitLoc)
+					return;
+				const j = jumpById[r.id];
+				if (!j)
+					return;
+				const key = j.cacheKey || chainModel.exitCacheKey(j);
+				if (!key)
+					return;
+				state.cachedExits[key] = {
+					exitLoc: String(r.exitLoc).trim().toUpperCase(),
+					exitColo: r.exitColo ? String(r.exitColo).trim().toUpperCase() : '',
+					exitIp: r.exitIp ? String(r.exitIp).trim() : '',
+					ts: now
+				};
+				changed = true;
+			});
+			if (changed)
+				saveExitCache(state.cachedExits);
 		}
 
-		function updateButtons() {
-			const selJumps = selectedJumpList();
-			const selChains = selectedChainIds();
-			const hSet = homeNodeIdSet();
-			const canAddHome = selChains.some(function(id) { return !hSet[id]; });
-			const canDelHome = selChains.some(function(id) { return !!hSet[id]; });
-			const hasDead = state.chain.some(function(n) { return state.tests[n.id] && !state.tests[n.id].alive; });
-
-			loginRefreshBtn.disabled = state.busy;
-			selectFilteredBtn.disabled = state.busy || !state.jumps.length;
-			selectTopNBtn.disabled = state.busy || !state.jumps.length;
-			clearJumpSelBtn.disabled = state.busy || !selJumps.length;
-			testJumpsBtn.disabled = state.busy || !selJumps.length;
-			buildBtn.disabled = state.busy || !selJumps.length;
-			buildBtn.textContent = selJumps.length ? ('生成 ' + selJumps.length + ' 条链式节点并测速') : '生成链式节点并测速';
-
-			selectAliveBtn.disabled = state.busy || !state.chain.length;
-			retestBtn.disabled = state.busy || !state.chain.length;
-			addHomeBtn.disabled = state.busy || !canAddHome;
-			delHomeBtn.disabled = state.busy || !canDelHome;
-			pruneDeadBtn.disabled = state.busy || !hasDead;
-			delSelectedBtn.disabled = state.busy || !selChains.length;
-			removeAllBtn.disabled = state.busy || !state.chain.length;
+		function mergeLatencyResults(list) {
+			(list || []).forEach(function(r) {
+				if (r && r.id)
+					state.tests[r.id] = r;
+			});
+			persistExitFromTests(list);
 		}
 
-		function renderChips(container, facets, activeKey, onPick) {
+		function renderChips(container, facets, activeKey, onPick, extraEl) {
 			while (container.firstChild) container.removeChild(container.firstChild);
 			facets.forEach(function(f) {
 				const btn = E('button', {
@@ -348,25 +503,111 @@ return view.extend({
 				btn.addEventListener('click', function() { onPick(f.key); });
 				container.appendChild(btn);
 			});
+			if (extraEl)
+				container.appendChild(extraEl);
 		}
 
-		function renderHeaderMeta() {
+		function renderLandingCard(snap) {
 			if (!state.home) {
-				homeMeta.textContent = token ? '未加载 home 分组' : '未登录 daed';
-				return;
+				homeMetaEl.textContent = token ? '未加载 home' : '未登录 daed';
+			} else {
+				let subMatched = 0;
+				(state.home.subscriptions || []).forEach(function(s) { subMatched += Number(s.matchedCount) || 0; });
+				const hSet = {};
+				homeNodeIds().forEach(function(id) { hSet[id] = true; });
+				const chainInHome = state.chain.filter(function(n) { return !!hSet[n.id]; }).length;
+				homeMetaEl.textContent = 'home（' + (state.home.policy || '-') + '）：订阅 ' + subMatched + ' · 手工 ' + (state.home.nodes || []).length + '（链式 ' + chainInHome + '）';
 			}
-			let subMatched = 0;
-			(state.home.subscriptions || []).forEach(function(s) { subMatched += Number(s.matchedCount) || 0; });
-			const hSet = homeNodeIdSet();
-			const chainInHome = state.chain.filter(function(n) { return !!hSet[n.id]; }).length;
-			const manualCount = (state.home.nodes || []).length;
-			homeMeta.textContent = 'home（' + (state.home.policy || '-') + '）：订阅匹配 ' + subMatched + ' · 手工 ' + manualCount + '（含链式 ' + chainInHome + '）';
+
+			// Landing observed exit summary strip
+			while (landingFootEl.firstChild) landingFootEl.removeChild(landingFootEl.firstChild);
+			const ls = snap.landingSummary;
+			if (ls.sampleCount > 0) {
+				const locLabel = ls.exitRegion
+					? (ls.exitRegion + (ls.exitColo ? (' · ' + ls.exitColo) : ''))
+					: (ls.exitLoc || '已连通');
+				if (ls.consistent) {
+					landingFootEl.appendChild(E('span', { 'class': 'dd-pill dd-pill-home' }, [
+						E('span', { 'class': 'dd-dot' }),
+						'实测落地出口：' + locLabel + (ls.exitIp ? (' · ' + ls.exitIp) : '')
+					]));
+					landingFootEl.appendChild(E('span', { 'class': 'dd-meta' },
+						ls.sampleCount > 1 ? ('（' + ls.sampleCount + ' 条存活链出口一致 ✓）') : '（端到端已验证 ✓）'));
+				} else {
+					landingFootEl.appendChild(E('span', { 'class': 'dd-pill dd-pill-warn' },
+						'出口不一致警告：测得 ' + ls.ips.join(' / ')));
+				}
+			} else {
+				landingFootEl.appendChild(E('span', { 'class': 'dd-meta' },
+					'同一固定落地配多条跳板：横向对比“跳板 T1”“链式 T总”“绕路 Δ”，把近路稳链加入 home。'));
+			}
+
+			// Other (historical) landings banner
+			while (otherLandingWrap.firstChild) otherLandingWrap.removeChild(otherLandingWrap.firstChild);
+			snap.otherLandingGroups.forEach(function(g) {
+				const desc = '另有 ' + g.count + ' 条旧落地链式节点（'
+					+ (g.label ? (g.label + ' · ') : '') + (g.host || '其他落地')
+					+ (g.homeCount ? ('，其中 ' + g.homeCount + ' 条在 home') : '') + '）';
+				const switchBtn = E('button', { 'class': 'cbi-button', 'type': 'button' }, '切换到此落地');
+				switchBtn.disabled = state.busy;
+				switchBtn.addEventListener('click', function() {
+					landingInput.value = g.base;
+					if (g.label)
+						labelInput.value = g.label;
+					state.selectedRowKeys = {};
+					renderAll();
+					setStatus('已切换到历史落地（' + (g.label || g.host) + '）。', 'ok');
+				});
+				const cleanBtn = E('button', { 'class': 'cbi-button cbi-button-remove', 'type': 'button' }, '清理此旧落地');
+				cleanBtn.disabled = state.busy;
+				cleanBtn.addEventListener('click', function() {
+					deleteChainNodes(g.nodeIds, '清理旧落地（' + (g.label || g.host || '其他落地') + '）');
+				});
+				otherLandingWrap.appendChild(E('div', { 'class': 'dd-chain-banner' }, [
+					E('span', {}, desc),
+					E('div', { 'class': 'dd-chain-banner-actions' }, [ switchBtn, cleanBtn ])
+				]));
+			});
 		}
 
-		function renderJumpSection() {
-			const regionFacets = chainModel.regionFacetCounts(state.jumps);
-			const subFacets = chainModel.subscriptionFacetCounts(state.jumps);
-			const protoFacets = chainModel.protocolFacetCounts(state.jumps);
+		function renderWorkbench() {
+			const snap = buildModelSnapshot();
+			renderLandingCard(snap);
+
+			const allRows = snap.rows;
+			const chainedCount = allRows.filter(function(r) { return !!r.chainNode; }).length;
+			const homeCount = allRows.filter(function(r) { return r.inHome; }).length;
+
+			// View mode tabs
+			while (viewTabsEl.firstChild) viewTabsEl.removeChild(viewTabsEl.firstChild);
+			[
+				{ key: 'all', label: '全部跳板', count: allRows.length },
+				{ key: 'chained', label: '已建链', count: chainedCount },
+				{ key: 'home', label: '已在 home', count: homeCount }
+			].forEach(function(tab) {
+				const btn = E('button', {
+					'type': 'button',
+					'class': 'dd-chain-tab' + (state.viewMode === tab.key ? ' is-active' : '')
+				}, [
+					tab.label,
+					E('span', { 'class': 'dd-chain-tab-cnt' }, String(tab.count))
+				]);
+				btn.addEventListener('click', function() {
+					if (state.viewMode !== tab.key) {
+						state.viewMode = tab.key;
+						state.selectedRowKeys = {};
+						state.sort.manual = false;
+						state.sort.key = '';
+						renderWorkbench();
+					}
+				});
+				viewTabsEl.appendChild(btn);
+			});
+
+			const scopedRows = chainModel.scopeRowsByView(allRows, state.viewMode);
+			const regionFacets = chainModel.regionFacetCounts(scopedRows);
+			const subFacets = chainModel.subscriptionFacetCounts(scopedRows);
+			const protoFacets = chainModel.protocolFacetCounts(scopedRows);
 
 			if (state.filters.region && !regionFacets.some(function(f) { return f.key === state.filters.region; }))
 				state.filters.region = '';
@@ -375,147 +616,279 @@ return view.extend({
 			if (state.filters.protocol && !protoFacets.some(function(f) { return f.key === state.filters.protocol; }))
 				state.filters.protocol = '';
 
+			// Quick action chip to probe unknown-region (or unprobed) jumps directly
+			const unknownJumps = scopedRows.filter(function(r) { return r.jump && r.regionSource === 'unknown'; });
+			const unprobedJumps = scopedRows.filter(function(r) { return r.jump && r.regionSource !== 'probed' && r.regionSource !== 'cached'; });
+			let regionExtraBtn = null;
+			if (unknownJumps.length > 0) {
+				regionExtraBtn = E('button', {
+					'type': 'button',
+					'class': 'dd-chip dd-chip-probe',
+					'title': '通过 daed 实测这批无地名跳板的真实出口国家与机房'
+				}, '探测未知地区 (' + unknownJumps.length + ')');
+				regionExtraBtn.disabled = state.busy;
+				regionExtraBtn.addEventListener('click', function() {
+					probeJumpRows(unknownJumps, '未知地区跳板');
+				});
+			} else if (unprobedJumps.length > 0 && state.viewMode === 'all') {
+				regionExtraBtn = E('button', {
+					'type': 'button',
+					'class': 'dd-chip dd-chip-probe',
+					'title': '批量实测尚未验证出口地区的跳板（并发 8 路，IPv4 优先约 3-5 秒）'
+				}, '实测全部未验地区 (' + unprobedJumps.length + ')');
+				regionExtraBtn.disabled = state.busy;
+				regionExtraBtn.addEventListener('click', function() {
+					probeJumpRows(unprobedJumps, '未验地区跳板');
+				});
+			}
+
 			renderChips(regionChipsEl, regionFacets, state.filters.region, function(key) {
 				state.filters.region = key;
-				renderJumpSection();
-			});
+				renderWorkbench();
+			}, regionExtraBtn);
 
 			subRowEl.style.display = subFacets.length > 2 ? '' : 'none';
 			renderChips(subChipsEl, subFacets, state.filters.subscriptionId, function(key) {
 				state.filters.subscriptionId = key;
-				renderJumpSection();
+				renderWorkbench();
 			});
 
 			protoRowEl.style.display = protoFacets.length > 2 ? '' : 'none';
 			renderChips(protoChipsEl, protoFacets, state.filters.protocol, function(key) {
 				state.filters.protocol = key;
-				renderJumpSection();
+				renderWorkbench();
 			});
 
-			const filtered = chainModel.filterJumps(state.jumps, state.filters);
-			const selCount = selectedJumpList().length;
-			jumpMetaEl.textContent = '命中 ' + filtered.length + ' / ' + state.jumps.length + ' 条可用跳板 · 已选 ' + selCount + ' 条';
+			const filtered = chainModel.filterWorkbenchRows(allRows, {
+				viewMode: state.viewMode,
+				region: state.filters.region,
+				subscriptionId: state.filters.subscriptionId,
+				protocol: state.filters.protocol,
+				keyword: state.filters.keyword,
+				hideDead: state.filters.hideDead
+			});
+			const effSort = effectiveSort(allRows);
+			const sorted = chainModel.sortWorkbenchRows(filtered, effSort.key, effSort.dir);
 
-			while (jumpTableWrap.firstChild) jumpTableWrap.removeChild(jumpTableWrap.firstChild);
-			if (!state.jumps.length) {
-				jumpTableWrap.appendChild(E('div', { 'class': 'dd-chain-empty' }, token ? '全部订阅里没有可用的跳板节点。' : '请先点击“登录 / 刷新”加载订阅跳板。'));
-				updateButtons();
+			// Prune selections strictly to currently visible rows (100% WYSIWYG so
+			// batch or destructive actions can never hit hidden rows)
+			const visibleByKey = {};
+			sorted.forEach(function(r) { visibleByKey[r.rowKey] = r; });
+			Object.keys(state.selectedRowKeys).forEach(function(k) {
+				if (!visibleByKey[k]) delete state.selectedRowKeys[k];
+			});
+
+			const selectedRows = Object.keys(state.selectedRowKeys).map(function(k) { return visibleByKey[k]; }).filter(Boolean);
+			const selectedJumpRows = selectedRows.filter(function(r) { return !!r.jump && !r.isDuplicate; });
+			const selectedChainRows = selectedRows.filter(function(r) { return !!r.chainNode; });
+			const canAddHome = selectedChainRows.some(function(r) { return !r.inHome; });
+			const canDelHome = selectedChainRows.some(function(r) { return r.inHome; });
+			const currentDeadChains = allRows.filter(function(r) { return r.chainNode && r.chainTest && !r.chainTest.alive; });
+			const visibleJumpRows = sorted.filter(function(r) { return !!r.jump && !r.isDuplicate; });
+
+			tableMetaEl.textContent = '显示 ' + sorted.length + ' / ' + scopedRows.length + ' 条 · 已勾选 ' + selectedRows.length + ' 条';
+
+			// Update button states & labels
+			loginRefreshBtn.disabled = state.busy;
+			selectAliveBtn.disabled = state.busy || !sorted.length;
+			clearSelBtn.disabled = state.busy || !selectedRows.length;
+
+			const probeTargetCount = selectedJumpRows.length || visibleJumpRows.length;
+			probeJumpsBtn.style.display = state.viewMode === 'all' ? '' : 'none';
+			probeJumpsBtn.disabled = state.busy || !probeTargetCount;
+			probeJumpsBtn.textContent = selectedJumpRows.length
+				? ('测所选跳板 (' + selectedJumpRows.length + ')')
+				: ('测当前列表 (' + visibleJumpRows.length + ')');
+
+			buildChainBtn.style.display = state.viewMode === 'all' ? '' : 'none';
+			buildChainBtn.disabled = state.busy || !selectedJumpRows.length;
+			buildChainBtn.textContent = selectedJumpRows.length
+				? ('建链并实测路由 (' + selectedJumpRows.length + ')')
+				: '建链并实测路由';
+
+			retestChainsBtn.style.display = chainedCount ? '' : 'none';
+			retestChainsBtn.disabled = state.busy || !chainedCount;
+			retestChainsBtn.textContent = selectedChainRows.length
+				? ('重测所选链 (' + selectedChainRows.length + ')')
+				: ('重测全部链 (' + chainedCount + ')');
+
+			addHomeBtn.style.display = (state.viewMode !== 'home' && (state.viewMode === 'chained' || canAddHome)) ? '' : 'none';
+			addHomeBtn.disabled = state.busy || !canAddHome;
+			delHomeBtn.style.display = (state.viewMode === 'home' || canDelHome) ? '' : 'none';
+			delHomeBtn.disabled = state.busy || !canDelHome;
+			pruneDeadBtn.style.display = currentDeadChains.length ? '' : 'none';
+			pruneDeadBtn.disabled = state.busy || !currentDeadChains.length;
+			pruneDeadBtn.textContent = '清理死链 (' + currentDeadChains.length + ')';
+			delChainsBtn.style.display = selectedChainRows.length ? '' : 'none';
+			delChainsBtn.disabled = state.busy || !selectedChainRows.length;
+			delChainsBtn.textContent = '删除所选链 (' + selectedChainRows.length + ')';
+
+			// Render table while preserving scroll position across checkbox toggles
+			const prevScrollTop = tableWrap.scrollTop;
+			const prevScrollLeft = tableWrap.scrollLeft;
+			while (tableWrap.firstChild) tableWrap.removeChild(tableWrap.firstChild);
+			if (!allRows.length) {
+				tableWrap.appendChild(E('div', { 'class': 'dd-chain-empty' },
+					token ? '全部订阅里没有可用的跳板节点。' : '请先点击右上角“刷新”登录 daed 加载订阅跳板。'));
 				return;
 			}
-			if (!filtered.length) {
-				jumpTableWrap.appendChild(E('div', { 'class': 'dd-chain-empty' }, '当前筛选条件没有匹配到跳板节点，请切换地区标签或清空搜索词。'));
-				updateButtons();
+			if (!sorted.length) {
+				const emptyMsg = state.viewMode === 'home'
+					? '当前落地还没有加入 home 的链式节点。切换到“已建链”勾选最优节点后加入 home。'
+					: (state.viewMode === 'chained'
+						? '当前落地还没有链式节点。切换到“全部跳板”勾选跳板后点击“建链并实测路由”。'
+						: '当前筛选条件没有匹配到跳板，请切换地区标签或清空搜索词。');
+				tableWrap.appendChild(E('div', { 'class': 'dd-chain-empty' }, emptyMsg));
 				return;
 			}
 
-			const existingMap = existingChainByJumpKey();
-			const rows = filtered.map(function(j) {
+			// Master checkbox
+			const visibleSelected = sorted.filter(function(r) { return !!state.selectedRowKeys[r.rowKey]; }).length;
+			const masterChk = E('input', { 'type': 'checkbox', 'title': '全选 / 取消当前列表' });
+			masterChk.checked = visibleSelected > 0 && visibleSelected === sorted.length;
+			masterChk.indeterminate = visibleSelected > 0 && visibleSelected < sorted.length;
+			masterChk.addEventListener('change', function() {
+				sorted.forEach(function(r) {
+					if (masterChk.checked)
+						state.selectedRowKeys[r.rowKey] = true;
+					else
+						delete state.selectedRowKeys[r.rowKey];
+				});
+				renderWorkbench();
+			});
+
+			function sortTh(label, colKey, tip) {
+				const active = effSort.key === colKey;
+				const arrow = active ? (effSort.dir === 'asc' ? '▲' : '▼') : '⇅';
+				const th = E('th', {
+					'class': 'dd-sort-th' + (active ? ' is-sorted' : ''),
+					'title': tip || ('按“' + label + '”排序')
+				}, [
+					label,
+					E('span', { 'class': 'dd-sort-ind' }, arrow)
+				]);
+				th.addEventListener('click', function() { toggleSort(colKey); });
+				return th;
+			}
+
+			const trs = sorted.map(function(r) {
 				const chk = E('input', { 'type': 'checkbox' });
-				chk.checked = !!state.selectedJumpIds[j.id];
+				chk.checked = !!state.selectedRowKeys[r.rowKey];
 				chk.addEventListener('change', function() {
 					if (chk.checked)
-						state.selectedJumpIds[j.id] = true;
+						state.selectedRowKeys[r.rowKey] = true;
 					else
-						delete state.selectedJumpIds[j.id];
-					jumpMetaEl.textContent = '命中 ' + filtered.length + ' / ' + state.jumps.length + ' 条可用跳板 · 已选 ' + selectedJumpList().length + ' 条';
-					updateButtons();
+						delete state.selectedRowKeys[r.rowKey];
+					renderWorkbench();
 				});
-				const already = !!(existingMap[j.link] || existingMap[chainModel.stripFragment(j.link)]);
-				const lat = formatLatency(state.tests[j.id]);
-				const nameCell = E('td', { 'class': 'dd-chain-name' }, [ j.name ]);
-				if (already)
-					nameCell.appendChild(E('span', { 'class': 'dd-pill dd-pill-done' }, '已生成'));
-				return E('tr', {}, [
+
+				const t1 = formatLatencyCell(r.jumpTest, r.isOrphan ? '—' : '未测');
+				const tTotal = r.chainNode ? formatLatencyCell(r.chainTest, '未测') : { text: '—', cls: '', title: '' };
+				const delta = formatDeltaCell(r);
+
+				let statusElCell;
+				if (r.exitSameAsJump) {
+					statusElCell = E('span', {
+						'class': 'dd-pill dd-pill-warn',
+						'title': '链式实测出口 IP 与跳板直连出口 IP 相同（' + r.chainExitIp + '），可能未经过落地'
+					}, '出口异常');
+				} else if (r.inHome) {
+					statusElCell = E('span', { 'class': 'dd-pill dd-pill-home' }, '已在 home');
+				} else if (r.chainNode) {
+					statusElCell = E('span', { 'class': 'dd-pill dd-pill-chained' }, '已建链');
+				} else {
+					statusElCell = E('span', { 'class': 'dd-pill dd-pill-muted' }, '—');
+				}
+
+				const subLine = [ r.protocol, r.subscriptionTag ].filter(Boolean).join(' · ')
+					+ (r.isOrphan ? ' · 原跳板已不在订阅中' : '')
+					+ (r.isDuplicate ? ' · 同跳板重复链' : '');
+
+				const chainTip = [
+					tTotal.title,
+					r.chainExitIp ? ('端到端出口 IP: ' + r.chainExitIp + (r.chainExitColo ? (' (' + r.chainExitLoc + '·' + r.chainExitColo + ')') : '')) : ''
+				].filter(Boolean).join('\n');
+
+				return E('tr', { 'class': r.inHome ? 'is-in-home' : '' }, [
 					E('td', { 'class': 'dd-chain-chk' }, chk),
-					nameCell,
-					E('td', {}, E('span', { 'class': 'dd-pill' }, j.region)),
-					E('td', { 'class': 'dd-chain-proto' }, j.protocol),
-					E('td', {}, j.subscriptionTag),
-					E('td', { 'class': 'dd-chain-num-col ' + lat.cls }, lat.text)
+					E('td', {}, [
+						E('div', { 'class': 'dd-chain-node-main' }, r.name),
+						E('div', { 'class': 'dd-chain-node-sub' }, subLine)
+					]),
+					E('td', {}, formatRegionBadge(r)),
+					E('td', { 'class': 'dd-chain-num-col ' + t1.cls, 'title': t1.title }, t1.text),
+					E('td', { 'class': 'dd-chain-num-col ' + tTotal.cls, 'title': chainTip }, tTotal.text),
+					E('td', { 'class': 'dd-chain-num-col ' + delta.cls, 'title': delta.title }, delta.text),
+					E('td', {}, statusElCell)
 				]);
 			});
 
-			jumpTableWrap.appendChild(E('table', { 'class': 'dd-chain-table' }, [
+			tableWrap.appendChild(E('table', { 'class': 'dd-chain-table' }, [
 				E('thead', {}, E('tr', {}, [
-					E('th', { 'class': 'dd-chain-chk' }, ''),
-					E('th', {}, '跳板节点'),
-					E('th', {}, '地区'),
-					E('th', {}, '协议'),
-					E('th', {}, '订阅'),
-					E('th', {}, '跳板直连延迟 (T1)')
-				])),
-				E('tbody', {}, rows)
-			]));
-			updateButtons();
-		}
-
-		function renderRouteSection() {
-			const hIds = ((state.home && state.home.nodes) || []).map(function(n) { return n.id; });
-			const rows = chainModel.computeRoutingRows(state.chain, state.jumpLookup, state.tests, hIds);
-			const aliveCount = rows.filter(function(r) { return r.chainTest && r.chainTest.alive; }).length;
-			const homeCount = rows.filter(function(r) { return r.inHome; }).length;
-			routeSummaryEl.textContent = '共 ' + rows.length + ' 条链式节点 · ' + aliveCount + ' 存活 · ' + homeCount + ' 条在 home（按端到端延迟升序，5 秒 HTTP 检查）';
-
-			while (routeTableWrap.firstChild) routeTableWrap.removeChild(routeTableWrap.firstChild);
-			if (!rows.length) {
-				routeTableWrap.appendChild(E('div', { 'class': 'dd-chain-empty' }, '还没有链式节点。上方填入 SOCKS5 落地、勾选跳板后即可生成并对照真实路由。'));
-				updateButtons();
-				return;
-			}
-
-			const trs = rows.map(function(r) {
-				const chk = E('input', { 'type': 'checkbox' });
-				chk.checked = !!state.selectedChainIds[r.node.id];
-				chk.addEventListener('change', function() {
-					if (chk.checked)
-						state.selectedChainIds[r.node.id] = true;
-					else
-						delete state.selectedChainIds[r.node.id];
-					updateButtons();
-				});
-				const t1 = formatLatency(r.jumpTest);
-				const tTotal = formatLatency(r.chainTest);
-				const delta = formatDelta(r);
-				const homeBadge = r.inHome
-					? E('span', { 'class': 'dd-pill dd-pill-home' }, '已在 home')
-					: E('span', { 'class': 'dd-pill dd-pill-idle' }, '未加入');
-				return E('tr', {}, [
-					E('td', { 'class': 'dd-chain-chk' }, chk),
-					E('td', { 'class': 'dd-chain-name' }, r.node.name || r.node.tag || ''),
-					E('td', { 'class': 'dd-chain-proto' }, r.node.protocol || ''),
-					E('td', { 'class': 'dd-chain-num-col ' + t1.cls }, r.jump ? t1.text : '—'),
-					E('td', { 'class': 'dd-chain-num-col ' + tTotal.cls }, tTotal.text),
-					E('td', { 'class': 'dd-chain-num-col ' + delta.cls }, delta.text),
-					E('td', {}, homeBadge)
-				]);
-			});
-
-			routeTableWrap.appendChild(E('table', { 'class': 'dd-chain-table' }, [
-				E('thead', {}, E('tr', {}, [
-					E('th', { 'class': 'dd-chain-chk' }, ''),
-					E('th', {}, '链式节点（落地->跳板）'),
-					E('th', {}, '协议'),
-					E('th', {}, '跳板延迟 (T1)'),
-					E('th', {}, '端到端延迟 (T总)'),
-					E('th', {}, '跳板→落地增量 (Δ)'),
-					E('th', {}, 'home 状态')
+					E('th', { 'class': 'dd-chain-chk' }, masterChk),
+					sortTh('跳板节点（协议 · 订阅）', 'name', '按节点名排序'),
+					sortTh('出口地区', 'region', '按出口地区排序（实测优先）'),
+					sortTh('跳板 T1', 't1', '按跳板直连延迟排序（存活优先，不可用垫底）'),
+					sortTh('链式 T总', 'ttotal', '按链式端到端延迟排序（存活优先，不可用垫底）'),
+					sortTh('绕路 Δ', 'delta', '按 T总 - T1 绕路增量排序，越小越近路'),
+					sortTh('状态', 'status', '按 home / 已建链 / 未建链排序')
 				])),
 				E('tbody', {}, trs)
 			]));
-			updateButtons();
+			tableWrap.scrollTop = prevScrollTop;
+			tableWrap.scrollLeft = prevScrollLeft;
 		}
 
 		function renderAll() {
-			renderHeaderMeta();
-			renderJumpSection();
-			renderRouteSection();
+			renderWorkbench();
 		}
 
-		function mergeLatencyResults(list) {
-			(list || []).forEach(function(r) {
-				if (r && r.id)
-					state.tests[r.id] = r;
-			});
+		async function fetchCachedLatencies(ids) {
+			const unique = dedupeIds(ids);
+			if (!unique.length)
+				return;
+			try {
+				if (state.legacyLatencyApi) {
+					const legacy = await api(chainModel.GQL.NODE_LATENCIES_LEGACY, { ids: unique });
+					mergeLatencyResults(legacy.nodeLatencies);
+					return;
+				}
+				const cached = await api(chainModel.GQL.NODE_LATENCIES, { ids: unique, cachedOnly: true });
+				mergeLatencyResults(cached.nodeLatencies);
+			} catch (error) {
+				if (isLegacySchemaError(error)) {
+					state.legacyLatencyApi = true;
+					try {
+						const fallback = await api(chainModel.GQL.NODE_LATENCIES_LEGACY, { ids: unique });
+						mergeLatencyResults(fallback.nodeLatencies);
+					} catch (e) {}
+				}
+			}
+		}
+
+		async function runProbes(ids, label) {
+			const unique = dedupeIds(ids);
+			if (!unique.length)
+				return [];
+			setStatus('正在实测 ' + unique.length + ' 个节点（' + label + '）…');
+			try {
+				if (state.legacyLatencyApi) {
+					const legacy = await api(chainModel.GQL.TEST_LATENCIES_LEGACY, { ids: unique });
+					mergeLatencyResults(legacy.testNodeLatencies);
+					return legacy.testNodeLatencies || [];
+				}
+				const res = await api(chainModel.GQL.TEST_LATENCIES, { ids: unique });
+				mergeLatencyResults(res.testNodeLatencies);
+				return res.testNodeLatencies || [];
+			} catch (error) {
+				if (isLegacySchemaError(error)) {
+					state.legacyLatencyApi = true;
+					const fallback = await api(chainModel.GQL.TEST_LATENCIES_LEGACY, { ids: unique });
+					mergeLatencyResults(fallback.testNodeLatencies);
+					return fallback.testNodeLatencies || [];
+				}
+				throw error;
+			}
 		}
 
 		async function refreshState() {
@@ -530,60 +903,43 @@ return view.extend({
 			state.jumps = chainModel.collectJumpNodes(data[1].subscriptions || []);
 			state.jumpLookup = chainModel.buildJumpLookup(state.jumps);
 
-			// Prune stale selections
-			const validJump = {};
-			state.jumps.forEach(function(j) { validJump[j.id] = true; });
-			Object.keys(state.selectedJumpIds).forEach(function(id) {
-				if (!validJump[id]) delete state.selectedJumpIds[id];
-			});
-			const validChain = {};
-			state.chain.forEach(function(n) { validChain[n.id] = true; });
-			Object.keys(state.selectedChainIds).forEach(function(id) {
-				if (!validChain[id]) delete state.selectedChainIds[id];
-			});
-
+			// Auto-fill current landing from existing chain nodes (preferring one in home)
 			if (!landingInput.value && state.chain.length) {
-				const extracted = chainModel.extractLandingFromChain(state.chain[0]);
+				const hSet = {};
+				homeNodeIds().forEach(function(id) { hSet[id] = true; });
+				const preferred = state.chain.find(function(n) { return !!hSet[n.id]; }) || state.chain[0];
+				const extracted = chainModel.extractLandingFromChain(preferred);
 				if (extracted.base)
 					landingInput.value = extracted.base;
 				if (!labelInput.value && extracted.label)
 					labelInput.value = extracted.label;
 			}
 
-			// Hydrate cached latencies from daed memory without triggering new probes
+			// First paint immediately, then hydrate daed in-memory cache without forcing probes
+			renderAll();
 			const probeIds = dedupeIds(
 				state.chain.map(function(n) { return n.id; })
 					.concat(state.jumps.map(function(j) { return j.id; }))
 			);
-			if (probeIds.length) {
-				try {
-					const cached = await api(chainModel.GQL.NODE_LATENCIES, { ids: probeIds });
-					mergeLatencyResults(cached.nodeLatencies);
-				} catch (e) {}
-			}
-
+			await fetchCachedLatencies(probeIds);
 			renderAll();
 		}
 
-		async function runProbes(ids, label) {
-			const unique = dedupeIds(ids);
-			if (!unique.length)
-				return [];
-			setStatus('正在测速 ' + unique.length + ' 个节点（' + label + '）…');
-			const res = await api(chainModel.GQL.TEST_LATENCIES, { ids: unique });
-			mergeLatencyResults(res.testNodeLatencies);
-			return res.testNodeLatencies || [];
-		}
-
-		async function testSelectedJumps() {
-			const list = selectedJumpList();
-			if (!list.length) return;
+		async function probeJumpRows(rows, label) {
+			const jumpIds = dedupeIds((rows || []).map(function(r) { return r.jump ? r.jump.id : ''; }));
+			if (!jumpIds.length)
+				return;
 			setBusy(true);
 			try {
-				const results = await runProbes(list.map(function(j) { return j.id; }), '跳板直连延迟 T1');
+				const results = await runProbes(jumpIds, label || '跳板延迟与出口地区');
 				const alive = results.filter(function(r) { return r.alive; }).length;
+				const located = results.filter(function(r) { return r.alive && r.exitLoc; }).length;
 				renderAll();
-				setStatus('跳板测速完成：' + alive + '/' + list.length + ' 存活。', alive ? 'ok' : 'err');
+				setStatus(
+					'跳板实测完成：' + alive + '/' + jumpIds.length + ' 存活'
+					+ (located ? ('，已校准 ' + located + ' 条真实出口地区') : '') + '。',
+					alive ? 'ok' : 'err'
+				);
 			} catch (error) {
 				setStatus(error.message || String(error), 'err');
 			} finally {
@@ -591,80 +947,76 @@ return view.extend({
 			}
 		}
 
-		async function buildAndTest() {
+		async function buildAndTestSelected() {
 			const check = chainModel.validateLandingLink(landingInput.value);
 			if (!check.ok) {
 				setStatus(check.error, 'err');
 				return;
 			}
-			const chosen = selectedJumpList();
-			if (!chosen.length) {
-				setStatus('请先在下方勾选至少一条跳板节点。', 'err');
+			const snap = buildModelSnapshot();
+			const byKey = {};
+			snap.rows.forEach(function(r) { byKey[r.rowKey] = r; });
+			const chosenRows = Object.keys(state.selectedRowKeys)
+				.map(function(k) { return byKey[k]; })
+				.filter(function(r) { return r && r.jump && !r.isDuplicate; });
+			if (!chosenRows.length) {
+				setStatus('请先勾选至少一条跳板节点。', 'err');
 				return;
 			}
+
+			// Skip already-known dead jumps automatically so we don't pollute daed with dead chains
+			const usableRows = chosenRows.filter(function(r) { return !(r.jumpTest && !r.jumpTest.alive); });
+			const skippedDead = chosenRows.length - usableRows.length;
+			if (!usableRows.length) {
+				setStatus('所选跳板均已测出不可用，请勾选存活或未测跳板后再建链。', 'err');
+				return;
+			}
+
 			const customLabel = chainModel.sanitizeLabel(labelInput.value);
 			const effectiveLabel = chainModel.resolveLandingLabel(check.normalized, customLabel);
 			if (customLabel !== labelInput.value.trim())
 				labelInput.value = customLabel;
-			window.localStorage.setItem('luci-app-daede.chain.label', customLabel);
+			safeSetStorage('luci-app-daede.chain.label', customLabel);
 
 			setBusy(true);
-			setStatus('正在同步当前节点状态…');
+			setStatus('正在同步节点并准备建链…');
 			try {
 				await refreshState();
-
-				// Check whether existing chain nodes use a different landing proxy
-				const otherLandingNodes = state.chain.filter(function(n) {
-					return chainModel.landingBase(n.link) !== check.base;
+				const freshSnap = buildModelSnapshot();
+				const existingByJumpId = {};
+				freshSnap.rows.forEach(function(r) {
+					if (r.jump && r.chainNode)
+						existingByJumpId[r.jump.id] = r.chainNode;
 				});
-				if (otherLandingNodes.length) {
-					const oldIds = otherLandingNodes.map(function(n) { return n.id; });
-					const guard = chainModel.canRemoveFromHome(state.home, oldIds);
-					const inHomeN = guard.homeRemoveIds.length;
-					if (inHomeN && !guard.ok) {
-						throw new Error('旧落地的 ' + inHomeN + ' 条链式节点是 home 仅剩的成员，请先保留旧落地生成并把新节点加入 home 后再移除旧节点。');
-					}
-					const msg = '检测到现有 ' + otherLandingNodes.length + ' 条链式节点使用其他落地地址。点击“确定”将先删除旧落地节点再生成新候选'
-						+ (inHomeN ? ('（其中 ' + inHomeN + ' 条在 home 组中，将重载 daed 造成 LAN IPv4 短暂断网数秒）') : '')
-						+ '；点击“取消”将保留旧节点并追加新候选。';
-					if (window.confirm(msg)) {
-						if (inHomeN)
-							await api(chainModel.GQL.GROUP_DEL_NODES, { id: state.home.id, nodeIDs: guard.homeRemoveIds });
-						await api(chainModel.GQL.REMOVE_NODES, { ids: oldIds });
-						if (inHomeN)
-							await api(chainModel.GQL.RUN);
-						await refreshState();
-					}
-				}
 
-				const existingMap = existingChainByJumpKey();
 				const toCreate = [];
 				const targetChainIds = [];
 				const targetJumpIds = [];
 				const stamp = Date.now().toString(36);
-				chosen.forEach(function(j, idx) {
-					targetJumpIds.push(j.id);
-					const existed = existingMap[j.link] || existingMap[chainModel.stripFragment(j.link)];
+
+				usableRows.forEach(function(r, idx) {
+					targetJumpIds.push(r.jump.id);
+					const existed = existingByJumpId[r.jump.id];
 					if (existed) {
 						targetChainIds.push(existed.id);
 						return;
 					}
 					toCreate.push({
-						link: chainModel.buildChainLink(check.normalized, customLabel, j.link),
+						link: chainModel.buildChainLink(check.normalized, customLabel, r.jump.link),
 						tag: chainModel.makeChainTag(effectiveLabel, stamp, idx + 1)
 					});
 				});
 
-				let importErrors = [];
+				const importErrors = [];
 				let createdCount = 0;
 				if (toCreate.length) {
 					setStatus('正在导入 ' + toCreate.length + ' 条新链式节点…');
 					const imported = await api(chainModel.GQL.IMPORT_NODES, { args: toCreate });
-					(imported.importNodes || []).forEach(function(r) {
-						if (r.error)
-							importErrors.push(r.error);
-						if (r.node && r.node.id) {
-							targetChainIds.push(r.node.id);
+					(imported.importNodes || []).forEach(function(item) {
+						if (item.error)
+							importErrors.push(item.error);
+						if (item.node && item.node.id) {
+							targetChainIds.push(item.node.id);
 							createdCount++;
 						}
 					});
@@ -674,15 +1026,16 @@ return view.extend({
 
 				await runProbes(targetChainIds.concat(targetJumpIds), '链式端到端 + 跳板对照');
 				await refreshState();
-				const alive = dedupeIds(targetChainIds).filter(function(id) {
-					return state.tests[id] && state.tests[id].alive;
-				}).length;
-				const skipped = chosen.length - toCreate.length;
+
+				const uniqChains = dedupeIds(targetChainIds);
+				const alive = uniqChains.filter(function(id) { return state.tests[id] && state.tests[id].alive; }).length;
+				const reused = usableRows.length - toCreate.length;
 				setStatus(
-					'已生成 ' + createdCount + ' 条新链式节点'
-					+ (skipped ? ('（复用已有 ' + skipped + ' 条）') : '')
-					+ '，端到端存活 ' + alive + '/' + dedupeIds(targetChainIds).length
-					+ '；未自动改 home，请对照下方路由增量 Δ 后勾选加入。'
+					'已建链 ' + createdCount + ' 条'
+					+ (reused ? ('（复用 ' + reused + ' 条）') : '')
+					+ (skippedDead ? ('，自动跳过 ' + skippedDead + ' 条不可用跳板') : '')
+					+ '；端到端存活 ' + alive + '/' + uniqChains.length
+					+ '。可切到“已建链”或点“绕路 Δ / 链式 T总”表头挑选最优节点加入 home。'
 					+ (importErrors.length ? (' 失败：' + importErrors.join('; ')) : ''),
 					alive ? 'ok' : 'err'
 				);
@@ -694,19 +1047,26 @@ return view.extend({
 			}
 		}
 
-		async function retestAllRoutes() {
-			if (!state.chain.length) return;
+		async function retestChains() {
+			const snap = buildModelSnapshot();
+			const byKey = {};
+			snap.rows.forEach(function(r) { byKey[r.rowKey] = r; });
+			const selectedChainRows = Object.keys(state.selectedRowKeys)
+				.map(function(k) { return byKey[k]; })
+				.filter(function(r) { return r && r.chainNode; });
+			const targetRows = selectedChainRows.length
+				? selectedChainRows
+				: snap.rows.filter(function(r) { return !!r.chainNode; });
+			if (!targetRows.length)
+				return;
 			setBusy(true);
 			try {
-				const chainIds = state.chain.map(function(n) { return n.id; });
-				const jumpIds = state.chain.map(function(n) {
-					const m = chainModel.findMatchedJump(n.link, state.jumpLookup);
-					return m ? m.id : '';
-				}).filter(Boolean);
-				await runProbes(chainIds.concat(jumpIds), '全部链式 + 原跳板对照');
+				const chainIds = targetRows.map(function(r) { return r.chainNode.id; });
+				const jumpIds = targetRows.map(function(r) { return r.jump ? r.jump.id : ''; }).filter(Boolean);
+				await runProbes(chainIds.concat(jumpIds), '链式端到端 + 跳板对照');
 				renderAll();
 				const alive = chainIds.filter(function(id) { return state.tests[id] && state.tests[id].alive; }).length;
-				setStatus('对照测速完成：' + alive + '/' + chainIds.length + ' 条链式节点存活，已按端到端延迟升序排列。', alive ? 'ok' : 'err');
+				setStatus('对照重测完成：' + alive + '/' + chainIds.length + ' 条链式节点存活。', alive ? 'ok' : 'err');
 			} catch (error) {
 				setStatus(error.message || String(error), 'err');
 			} finally {
@@ -716,8 +1076,10 @@ return view.extend({
 
 		async function addSelectedToHome() {
 			if (!state.home) return;
-			const hSet = homeNodeIdSet();
-			const ids = selectedChainIds().filter(function(id) { return !hSet[id]; });
+			const snap = buildModelSnapshot();
+			const ids = snap.rows
+				.filter(function(r) { return state.selectedRowKeys[r.rowKey] && r.chainNode && !r.inHome; })
+				.map(function(r) { return r.chainNode.id; });
 			if (!ids.length) return;
 			const deadOrUntested = ids.filter(function(id) { return !state.tests[id] || !state.tests[id].alive; }).length;
 			const warn = deadOrUntested ? ('\n注意：其中有 ' + deadOrUntested + ' 条尚未测速或不可用。') : '';
@@ -732,6 +1094,7 @@ return view.extend({
 				setStatus('已将 ' + ids.length + ' 条链式节点加入 home 并生效。', 'ok');
 			} catch (error) {
 				setStatus(error.message || String(error), 'err');
+				try { await refreshState(); } catch (e) {}
 			} finally {
 				setBusy(false);
 			}
@@ -739,13 +1102,17 @@ return view.extend({
 
 		async function removeSelectedFromHome() {
 			if (!state.home) return;
-			const guard = chainModel.canRemoveFromHome(state.home, selectedChainIds());
+			const snap = buildModelSnapshot();
+			const ids = snap.rows
+				.filter(function(r) { return state.selectedRowKeys[r.rowKey] && r.chainNode && r.inHome; })
+				.map(function(r) { return r.chainNode.id; });
+			const guard = chainModel.canRemoveFromHome(state.home, ids);
 			if (!guard.homeRemoveIds.length) return;
 			if (!guard.ok) {
 				setStatus('拒绝操作：移出后 home 分组将没有可用成员（剩余 0 个），请至少保留一个成员或订阅。', 'err');
 				return;
 			}
-			if (!window.confirm('确定将 ' + guard.homeRemoveIds.length + ' 条链式节点移出 home（节点仍保留在下方列表）并重载 daed？重载期间局域网 IPv4 会短暂断网数秒。'))
+			if (!window.confirm('确定将 ' + guard.homeRemoveIds.length + ' 条链式节点移出 home（节点仍保留在列表中）并重载 daed？重载期间局域网 IPv4 会短暂断网数秒。'))
 				return;
 			setBusy(true);
 			setStatus('正在从 home 移出并重载 daed…');
@@ -756,6 +1123,7 @@ return view.extend({
 				setStatus('已从 home 移出 ' + guard.homeRemoveIds.length + ' 条链式节点并生效。', 'ok');
 			} catch (error) {
 				setStatus(error.message || String(error), 'err');
+				try { await refreshState(); } catch (e) {}
 			} finally {
 				setBusy(false);
 			}
@@ -782,14 +1150,12 @@ return view.extend({
 				await api(chainModel.GQL.REMOVE_NODES, { ids: unique });
 				if (inHomeN)
 					await api(chainModel.GQL.RUN);
-				unique.forEach(function(id) {
-					delete state.tests[id];
-					delete state.selectedChainIds[id];
-				});
+				unique.forEach(function(id) { delete state.tests[id]; });
 				await refreshState();
 				setStatus(inHomeN ? ('已删除 ' + unique.length + ' 条链式节点并同步重载 daed。') : ('已删除 ' + unique.length + ' 条链式节点。'), 'ok');
 			} catch (error) {
 				setStatus(error.message || String(error), 'err');
+				try { await refreshState(); } catch (e) {}
 			} finally {
 				setBusy(false);
 			}
@@ -805,61 +1171,89 @@ return view.extend({
 			const frag = chainModel.extractFragment(landingInput.value);
 			if (frag && !labelInput.value)
 				labelInput.value = chainModel.sanitizeLabel(frag);
-			renderJumpSection();
+			renderWorkbench();
 		});
 		searchInput.addEventListener('input', function() {
 			state.filters.keyword = searchInput.value;
-			renderJumpSection();
+			renderWorkbench();
 		});
-		selectFilteredBtn.addEventListener('click', function() {
-			chainModel.filterJumps(state.jumps, state.filters).forEach(function(j) {
-				state.selectedJumpIds[j.id] = true;
-			});
-			renderJumpSection();
+		hideDeadChk.addEventListener('change', function() {
+			state.filters.hideDead = hideDeadChk.checked;
+			renderWorkbench();
 		});
-		selectTopNBtn.addEventListener('click', function() {
-			const n = Math.max(1, Math.min(50, Number(topNInput.value) || 10));
-			topNInput.value = String(n);
-			window.localStorage.setItem('luci-app-daede.chain.topn', String(n));
-			state.selectedJumpIds = {};
-			chainModel.filterJumps(state.jumps, state.filters).slice(0, n).forEach(function(j) {
-				state.selectedJumpIds[j.id] = true;
-			});
-			renderJumpSection();
-		});
-		clearJumpSelBtn.addEventListener('click', function() {
-			state.selectedJumpIds = {};
-			renderJumpSection();
-		});
-		testJumpsBtn.addEventListener('click', testSelectedJumps);
-		buildBtn.addEventListener('click', buildAndTest);
 
 		selectAliveBtn.addEventListener('click', function() {
-			state.selectedChainIds = {};
-			state.chain.forEach(function(n) {
-				if (state.tests[n.id] && state.tests[n.id].alive)
-					state.selectedChainIds[n.id] = true;
+			const snap = buildModelSnapshot();
+			const visible = chainModel.filterWorkbenchRows(snap.rows, {
+				viewMode: state.viewMode,
+				region: state.filters.region,
+				subscriptionId: state.filters.subscriptionId,
+				protocol: state.filters.protocol,
+				keyword: state.filters.keyword,
+				hideDead: state.filters.hideDead
 			});
-			renderRouteSection();
+			state.selectedRowKeys = {};
+			visible.forEach(function(r) {
+				const alive = (state.viewMode === 'chained' || state.viewMode === 'home')
+					? r.chainAlive
+					: (r.chainNode && r.chainTest ? r.chainAlive : r.jumpAlive);
+				if (alive)
+					state.selectedRowKeys[r.rowKey] = true;
+			});
+			renderWorkbench();
 		});
-		retestBtn.addEventListener('click', retestAllRoutes);
+
+		clearSelBtn.addEventListener('click', function() {
+			state.selectedRowKeys = {};
+			renderWorkbench();
+		});
+
+		probeJumpsBtn.addEventListener('click', function() {
+			const snap = buildModelSnapshot();
+			const byKey = {};
+			snap.rows.forEach(function(r) { byKey[r.rowKey] = r; });
+			const selected = Object.keys(state.selectedRowKeys)
+				.map(function(k) { return byKey[k]; })
+				.filter(function(r) { return r && r.jump && !r.isDuplicate; });
+			if (selected.length) {
+				probeJumpRows(selected, '所选跳板延迟与出口地区');
+				return;
+			}
+			const visible = chainModel.filterWorkbenchRows(snap.rows, {
+				viewMode: state.viewMode,
+				region: state.filters.region,
+				subscriptionId: state.filters.subscriptionId,
+				protocol: state.filters.protocol,
+				keyword: state.filters.keyword,
+				hideDead: state.filters.hideDead
+			}).filter(function(r) { return !!r.jump; });
+			probeJumpRows(visible, '当前列表跳板延迟与出口地区');
+		});
+
+		buildChainBtn.addEventListener('click', buildAndTestSelected);
+		retestChainsBtn.addEventListener('click', retestChains);
 		addHomeBtn.addEventListener('click', addSelectedToHome);
 		delHomeBtn.addEventListener('click', removeSelectedFromHome);
+
 		pruneDeadBtn.addEventListener('click', function() {
-			const deadIds = state.chain.filter(function(n) {
-				return state.tests[n.id] && !state.tests[n.id].alive;
-			}).map(function(n) { return n.id; });
-			deleteChainNodes(deadIds, '清理不可用节点');
+			const snap = buildModelSnapshot();
+			const deadIds = snap.rows
+				.filter(function(r) { return r.chainNode && r.chainTest && !r.chainTest.alive; })
+				.map(function(r) { return r.chainNode.id; });
+			deleteChainNodes(deadIds, '清理不可用链式节点');
 		});
-		delSelectedBtn.addEventListener('click', function() {
-			deleteChainNodes(selectedChainIds(), '删除所选链式节点');
+
+		delChainsBtn.addEventListener('click', function() {
+			const snap = buildModelSnapshot();
+			const ids = snap.rows
+				.filter(function(r) { return state.selectedRowKeys[r.rowKey] && r.chainNode; })
+				.map(function(r) { return r.chainNode.id; });
+			deleteChainNodes(ids, '删除所选链式节点');
 		});
-		removeAllBtn.addEventListener('click', function() {
-			deleteChainNodes(state.chain.map(function(n) { return n.id; }), '移除全部链式节点');
-		});
+
 		loginRefreshBtn.addEventListener('click', function() {
 			setBusy(true);
-			setStatus('正在连接 daed…');
+			setStatus('正在同步 daed…');
 			ensureToken().then(function() { return refreshState(); }).then(function() {
 				setStatus('已同步 daed 订阅与节点状态。', 'ok');
 			}).catch(function(error) {
@@ -877,21 +1271,25 @@ return view.extend({
 			E('div', { 'class': 'dd-card dd-chain-card' }, [
 				E('div', { 'class': 'dd-chain-head' }, [
 					E('h4', { 'class': 'dd-card-title' }, '1. 固定落地出口（SOCKS5）'),
-					E('div', { 'class': 'dd-chain-toolbar-right' }, [ homeMeta, loginRefreshBtn ])
+					E('div', { 'class': 'dd-chain-toolbar-right' }, [ homeMetaEl, openDaedLink, loginRefreshBtn ])
 				]),
-				E('p', { 'class': 'dd-settings-descr' }, '多条跳板共用同一个固定 SOCKS5 落地：出口 IP 始终一致，通过对照“跳板直连延迟 T1”与“端到端延迟 T总”的差值 Δ，筛选近路不绕路的稳定跳板。'),
-				E('div', { 'class': 'dd-chain-form' }, [
-					E('label', { 'class': 'dd-chain-label' }, '固定 SOCKS5 落地链接'),
-					E('div', { 'class': 'dd-chain-secret-row' }, [ landingInput, toggleSecretBtn ]),
-					E('label', { 'class': 'dd-chain-label' }, '落地备注（可选）'),
-					labelInput
+				E('div', { 'class': 'dd-chain-landing-grid' }, [
+					E('div', { 'class': 'dd-chain-field' }, [
+						E('span', { 'class': 'dd-chain-field-label' }, '固定 SOCKS5 落地链接'),
+						E('div', { 'class': 'dd-chain-secret-row' }, [ landingInput, toggleSecretBtn ])
+					]),
+					E('div', { 'class': 'dd-chain-field' }, [
+						E('span', { 'class': 'dd-chain-field-label' }, '落地备注（可选）'),
+						labelInput
+					])
 				]),
-				statusEl
+				landingFootEl,
+				otherLandingWrap
 			]),
 			E('div', { 'class': 'dd-card dd-chain-card' }, [
 				E('div', { 'class': 'dd-chain-head' }, [
-					E('h4', { 'class': 'dd-card-title' }, '2. 挑选跳板节点（所见即所得）'),
-					jumpMetaEl
+					viewTabsEl,
+					tableMetaEl
 				]),
 				E('div', { 'class': 'dd-chain-filters' }, [
 					E('div', { 'class': 'dd-chain-filter-row' }, [
@@ -901,43 +1299,37 @@ return view.extend({
 					subRowEl,
 					protoRowEl,
 					E('div', { 'class': 'dd-chain-filter-row' }, [
-						E('span', { 'class': 'dd-chain-filter-label' }, '细筛'),
-						searchInput
+						E('span', { 'class': 'dd-chain-filter-label' }, '筛选'),
+						searchInput,
+						E('label', { 'class': 'dd-chain-toggle' }, [ hideDeadChk, '隐藏不可用' ])
 					])
 				]),
 				E('div', { 'class': 'dd-chain-toolbar' }, [
-					selectFilteredBtn,
-					selectTopNBtn,
-					topNInput,
-					clearJumpSelBtn,
-					E('div', { 'class': 'dd-chain-toolbar-right' }, [ testJumpsBtn, buildBtn ])
-				]),
-				jumpTableWrap
-			]),
-			E('div', { 'class': 'dd-card dd-chain-card' }, [
-				E('div', { 'class': 'dd-chain-head' }, [
-					E('h4', { 'class': 'dd-card-title' }, '3. 真实路由对照与 home 管理'),
-					routeSummaryEl
-				]),
-				E('div', { 'class': 'dd-chain-toolbar' }, [
 					selectAliveBtn,
-					retestBtn,
-					addHomeBtn,
-					delHomeBtn,
-					E('div', { 'class': 'dd-chain-toolbar-right' }, [ pruneDeadBtn, delSelectedBtn, removeAllBtn ])
+					clearSelBtn,
+					E('div', { 'class': 'dd-chain-toolbar-right' }, [
+						probeJumpsBtn,
+						buildChainBtn,
+						retestChainsBtn,
+						addHomeBtn,
+						delHomeBtn,
+						pruneDeadBtn,
+						delChainsBtn
+					])
 				]),
-				routeTableWrap
+				statusEl,
+				tableWrap
 			])
 		]);
 
 		if (token) {
 			refreshState().then(function() {
-				setStatus('已连接 daed。', 'ok');
+				setStatus('已连接 daed（首屏仅读内存与本地实测缓存，点“测跳板”或“探测未知地区”触发实测）。', 'ok');
 			}).catch(function(error) {
 				setStatus(error.message || String(error), 'err');
 			});
 		} else {
-			setStatus('尚未登录 daed；点击“登录 / 刷新”加载订阅与节点。');
+			setStatus('尚未登录 daed；点击右上角“刷新”加载订阅与节点。');
 		}
 		renderAll();
 		return page;

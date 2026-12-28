@@ -1,0 +1,358 @@
+测速顺带识别真实出口地区/机房/IP，并消除缓存查询阻塞与 IPv6 超时拖慢：
+
+1. 默认测速目标为 Cloudflare（cp.cloudflare.com）时，复用意图一致的明文 HTTP
+   GetHttpClient 改发 GET /cdn-cgi/trace（213 字节，零额外请求与 GeoIP 库依赖），
+   一次探测同步拿回 latencyMs 与真实出口 exitIp / exitLoc / exitColo（过滤 XX
+   未知占位码）；非 Cloudflare 自定义 tcp_check_url 保持原 HttpCheck 不变。
+2. probeLatency 改为 IPv4 优先、失败再回退 IPv6，避免纯 IPv4 跳板或落地在 IPv4
+   已测通后仍白等 5s IPv6 超时。
+3. nodeLatencies 新增向后兼容的可选参数 cachedOnly（默认 false），供 LuCI 首屏只读
+   内存缓存而不触发全量同步探针；顺手补齐 refreshLatencyCache 的 DaeDNS.Close()。
+
+diff --git a/graphql/query.go b/graphql/query.go
+index 8efa1bd..37fa326 100644
+--- a/graphql/query.go
++++ b/graphql/query.go
+@@ -149,9 +149,11 @@ func (r *queryResolver) General() (*general.Resolver, error) {
+ }
+ 
+ func (r *queryResolver) NodeLatencies(ctx context.Context, args *struct {
+-	IDs *[]graphql.ID
++	IDs        *[]graphql.ID
++	CachedOnly *bool
+ }) ([]*node.LatencyResolver, error) {
+-	return node.QueryLatencies(ctx, args.IDs)
++	cachedOnly := args.CachedOnly != nil && *args.CachedOnly
++	return node.QueryLatenciesWithOptions(ctx, args.IDs, cachedOnly)
+ }
+ 
+ func (r *queryResolver) Configs(args *struct {
+diff --git a/graphql/root_schema.go b/graphql/root_schema.go
+index 8b82db6..f706bb1 100644
+--- a/graphql/root_schema.go
++++ b/graphql/root_schema.go
+@@ -40,7 +40,7 @@ type Query {
+ 	groups(id: ID): [Group!]! @hasRole(role: ADMIN)
+ 	group(name: String!): Group! @hasRole(role: ADMIN)
+ 	nodes(id: ID, subscriptionId: ID, first: Int, after: ID): NodesConnection! @hasRole(role: ADMIN)
+-	nodeLatencies(ids: [ID!]): [NodeLatency!]! @hasRole(role: ADMIN)
++	nodeLatencies(ids: [ID!], cachedOnly: Boolean): [NodeLatency!]! @hasRole(role: ADMIN)
+ 	general: General! @hasRole(role: ADMIN)
+ }
+ type Mutation {
+diff --git a/graphql/service/node/latency_cache.go b/graphql/service/node/latency_cache.go
+index 780d2ed..a0db4cd 100644
+--- a/graphql/service/node/latency_cache.go
++++ b/graphql/service/node/latency_cache.go
+@@ -44,6 +44,18 @@ func cloneLatencyResolver(resolver *LatencyResolver) *LatencyResolver {
+ 		message := *resolver.MessageV
+ 		clone.MessageV = &message
+ 	}
++	if resolver.ExitIPV != nil {
++		exitIP := *resolver.ExitIPV
++		clone.ExitIPV = &exitIP
++	}
++	if resolver.ExitLocV != nil {
++		exitLoc := *resolver.ExitLocV
++		clone.ExitLocV = &exitLoc
++	}
++	if resolver.ExitColoV != nil {
++		exitColo := *resolver.ExitColoV
++		clone.ExitColoV = &exitColo
++	}
+ 	return &clone
+ }
+ 
+@@ -170,6 +182,9 @@ func refreshLatencyCache(ctx context.Context, nodes []db.Node, all bool) error {
+ 	if err != nil {
+ 		return err
+ 	}
++	if option.DaeDNS != nil {
++		defer option.DaeDNS.Close()
++	}
+ 
+ 	results := testLatencyResultsForNodes(option, nodes)
+ 	storeLatencyResults(results)
+@@ -217,12 +232,18 @@ func stringPtr(value string) *string {
+ }
+ 
+ func QueryLatencies(ctx context.Context, ids *[]graphql.ID) ([]*LatencyResolver, error) {
++	return QueryLatenciesWithOptions(ctx, ids, false)
++}
++
++func QueryLatenciesWithOptions(ctx context.Context, ids *[]graphql.ID, cachedOnly bool) ([]*LatencyResolver, error) {
+ 	nodes, err := latencyProbeNodes(ctx, ids)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	if err := refreshLatencyCacheIfNeeded(ctx, nodes, ids == nil); err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+-		return nil, err
++	if !cachedOnly {
++		if err := refreshLatencyCacheIfNeeded(ctx, nodes, ids == nil); err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
++			return nil, err
++		}
+ 	}
+ 
+ 	merged := snapshotCachedLatencyResults()
+diff --git a/graphql/service/node/latency_mutation_utils.go b/graphql/service/node/latency_mutation_utils.go
+index 6fccca2..d6e7fca 100644
+--- a/graphql/service/node/latency_mutation_utils.go
++++ b/graphql/service/node/latency_mutation_utils.go
+@@ -142,6 +142,18 @@ func testSingleNodeLatency(option *dialer.GlobalOption, node *db.Node) *LatencyR
+ 	if result.Alive {
+ 		latencyMs := int32(result.Latency.Milliseconds())
+ 		resolver.LatencyMsV = &latencyMs
++		if result.ExitIP != "" {
++			exitIP := result.ExitIP
++			resolver.ExitIPV = &exitIP
++		}
++		if result.ExitLoc != "" {
++			exitLoc := result.ExitLoc
++			resolver.ExitLocV = &exitLoc
++		}
++		if result.ExitColo != "" {
++			exitColo := result.ExitColo
++			resolver.ExitColoV = &exitColo
++		}
+ 		return resolver
+ 	}
+ 	if result.Message != "" {
+diff --git a/graphql/service/node/latency_probe.go b/graphql/service/node/latency_probe.go
+index b431512..800eea1 100644
+--- a/graphql/service/node/latency_probe.go
++++ b/graphql/service/node/latency_probe.go
+@@ -7,8 +7,16 @@ package node
+ 
+ import (
+ 	"context"
++	"errors"
++	"fmt"
++	"io"
++	"net"
++	"net/http"
++	"net/netip"
++	"strings"
+ 	"time"
+ 
++	"github.com/daeuniverse/dae/common/netutils"
+ 	dialer "github.com/daeuniverse/dae/component/outbound/dialer"
+ 	"github.com/daeuniverse/outbound/netproxy"
+ )
+@@ -22,12 +30,104 @@ type latencyProbeResult struct {
+ 	Latency   time.Duration
+ 	Message   string
+ 	CheckedAt time.Time
++	ExitIP    string
++	ExitLoc   string
++	ExitColo  string
+ }
+ 
+-// probeLatency runs one bounded HTTP check per IP family over the node's TCP
+-// path and keeps the best round trip. It is the ad-hoc probe dae exposed as
+-// Dialer.ProbeLatencyFast before v2.1.1; the dialer's own health state is
+-// left untouched because the node is not part of a running group here.
++func isCloudflareTraceHost(u *netutils.URL) bool {
++	if u == nil || u.URL == nil {
++		return false
++	}
++	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
++	return host == "cp.cloudflare.com" || host == "cloudflare.com" || strings.HasSuffix(host, ".cloudflare.com")
++}
++
++func isASCIIUpperLetters(s string, minLen, maxLen int) bool {
++	if len(s) < minLen || len(s) > maxLen {
++		return false
++	}
++	for i := 0; i < len(s); i++ {
++		if s[i] < 'A' || s[i] > 'Z' {
++			return false
++		}
++	}
++	return true
++}
++
++func parseCloudflareTrace(body []byte) (exitIP, exitLoc, exitColo string) {
++	for _, line := range strings.Split(string(body), "\n") {
++		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
++		if !ok {
++			continue
++		}
++		v = strings.TrimSpace(v)
++		switch k {
++		case "ip":
++			if addr, err := netip.ParseAddr(v); err == nil {
++				exitIP = addr.String()
++			}
++		case "loc":
++			u := strings.ToUpper(v)
++			if isASCIIUpperLetters(u, 2, 2) && u != "XX" {
++				exitLoc = u
++			}
++		case "colo":
++			u := strings.ToUpper(v)
++			if isASCIIUpperLetters(u, 3, 5) {
++				exitColo = u
++			}
++		}
++	}
++	return exitIP, exitLoc, exitColo
++}
++
++func probeCloudflareTrace(ctx context.Context, d *dialer.Dialer, networkIdx int, u *netutils.URL, ip netip.Addr, soMark uint32, mptcp bool) (bool, time.Duration, string, string, string, error) {
++	cli := d.GetHttpClient(networkIdx, ip, soMark, mptcp)
++	if cli == nil {
++		return false, 0, "", "", "", fmt.Errorf("dialer http client unavailable")
++	}
++	traceURL := *u.URL
++	traceURL.Path = "/cdn-cgi/trace"
++	traceURL.RawPath = ""
++	traceURL.RawQuery = ""
++	req, err := http.NewRequestWithContext(ctx, http.MethodGet, traceURL.String(), nil)
++	if err != nil {
++		return false, 0, "", "", "", err
++	}
++	start := time.Now()
++	resp, err := cli.Do(req)
++	if err != nil {
++		var netErr net.Error
++		if errors.As(err, &netErr) && netErr.Timeout() {
++			err = fmt.Errorf("timeout")
++		}
++		return false, 0, "", "", "", err
++	}
++	defer func() { _ = resp.Body.Close() }()
++	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
++	latency := time.Since(start)
++	if err != nil {
++		var netErr net.Error
++		if errors.As(err, &netErr) && netErr.Timeout() {
++			err = fmt.Errorf("timeout")
++		}
++		return false, 0, "", "", "", err
++	}
++	if resp.StatusCode < 200 || resp.StatusCode >= 500 {
++		return false, 0, "", "", "", fmt.Errorf("bad status code: %v", resp.StatusCode)
++	}
++	var exitIP, exitLoc, exitColo string
++	if resp.StatusCode == http.StatusOK {
++		exitIP, exitLoc, exitColo = parseCloudflareTrace(body)
++	}
++	return true, latency, exitIP, exitLoc, exitColo, nil
++}
++
++// probeLatency runs one bounded HTTP check over the node's TCP path (IPv4
++// first, IPv6 fallback) and records the real exit metadata when probing
++// Cloudflare's trace endpoint. The dialer's own health state is left untouched
++// because the node is not part of a running group here.
+ func probeLatency(ctx context.Context, d *dialer.Dialer) *latencyProbeResult {
+ 	result := &latencyProbeResult{CheckedAt: time.Now()}
+ 	opt, err := d.TcpCheckOptionRaw.Option()
+@@ -42,22 +142,27 @@ func probeLatency(ctx context.Context, d *dialer.Dialer) *latencyProbeResult {
+ 		mptcp = network.Mptcp
+ 	}
+ 
++	useTrace := isCloudflareTraceHost(opt.Url)
+ 	var lastErr error
+ 	for _, family := range []struct {
+ 		idx int
+-		ip  interface{ IsValid() bool }
++		ip  netip.Addr
+ 	}{{dialer.IdxTcp4, opt.Ip4}, {dialer.IdxTcp6, opt.Ip6}} {
+ 		if !family.ip.IsValid() {
+ 			continue
+ 		}
+-		ip := opt.Ip4
+-		if family.idx == dialer.IdxTcp6 {
+-			ip = opt.Ip6
+-		}
+ 		probeCtx, cancel := context.WithTimeout(ctx, latencyProbeTimeout)
+-		start := time.Now()
+-		ok, err := d.HttpCheck(probeCtx, family.idx, opt.Url, ip, opt.Method, soMark, mptcp)
+-		latency := time.Since(start)
++		var ok bool
++		var latency time.Duration
++		var exitIP, exitLoc, exitColo string
++		var err error
++		if useTrace {
++			ok, latency, exitIP, exitLoc, exitColo, err = probeCloudflareTrace(probeCtx, d, family.idx, opt.Url, family.ip, soMark, mptcp)
++		} else {
++			start := time.Now()
++			ok, err = d.HttpCheck(probeCtx, family.idx, opt.Url, family.ip, opt.Method, soMark, mptcp)
++			latency = time.Since(start)
++		}
+ 		cancel()
+ 		if err != nil {
+ 			lastErr = err
+@@ -65,12 +170,13 @@ func probeLatency(ctx context.Context, d *dialer.Dialer) *latencyProbeResult {
+ 		if !ok || err != nil {
+ 			continue
+ 		}
+-		if !result.Alive || latency < result.Latency {
+-			result.Alive = true
+-			result.Latency = latency
+-		}
+-	}
+-	if result.Alive {
++		result.Alive = true
++		result.Latency = latency
++		result.ExitIP = exitIP
++		result.ExitLoc = exitLoc
++		result.ExitColo = exitColo
++		// Stop after the first working IP family (IPv4 first, IPv6 fallback)
++		// so IPv4-only proxies/landings don't pay a 5s IPv6 timeout penalty.
+ 		return result
+ 	}
+ 	if lastErr != nil {
+diff --git a/graphql/service/node/latency_resolver.go b/graphql/service/node/latency_resolver.go
+index 67a31b6..128916a 100644
+--- a/graphql/service/node/latency_resolver.go
++++ b/graphql/service/node/latency_resolver.go
+@@ -13,11 +13,14 @@ import (
+ )
+ 
+ type LatencyResolver struct {
+-	NodeID    uint
++	NodeID     uint
+ 	LatencyMsV *int32
+-	AliveVal  bool
+-	TestedAtV time.Time
+-	MessageV  *string
++	AliveVal   bool
++	TestedAtV  time.Time
++	MessageV   *string
++	ExitIPV    *string
++	ExitLocV   *string
++	ExitColoV  *string
+ }
+ 
+ func (r *LatencyResolver) ID() graphql.ID {
+@@ -39,3 +42,15 @@ func (r *LatencyResolver) TestedAt() graphql.Time {
+ func (r *LatencyResolver) Message() *string {
+ 	return r.MessageV
+ }
++
++func (r *LatencyResolver) ExitIp() *string {
++	return r.ExitIPV
++}
++
++func (r *LatencyResolver) ExitLoc() *string {
++	return r.ExitLocV
++}
++
++func (r *LatencyResolver) ExitColo() *string {
++	return r.ExitColoV
++}
+diff --git a/graphql/service/node/schema.go b/graphql/service/node/schema.go
+index 3268fa7..d639d63 100644
+--- a/graphql/service/node/schema.go
++++ b/graphql/service/node/schema.go
+@@ -27,6 +27,9 @@ type NodeLatency {
+ 	alive: Boolean!
+ 	testedAt: Time!
+ 	message: String
++	exitIp: String
++	exitLoc: String
++	exitColo: String
+ }
+ `, nil
+ }
