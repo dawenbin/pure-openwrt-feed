@@ -17,6 +17,8 @@ const GQL = {
 	TEST_LATENCIES_LEGACY: 'mutation($ids:[ID!]){testNodeLatencies(ids:$ids){id latencyMs alive testedAt message}}',
 	GROUP_ADD_NODES: 'mutation($id:ID!,$nodeIDs:[ID!]!){groupAddNodes(id:$id,nodeIDs:$nodeIDs)}',
 	GROUP_DEL_NODES: 'mutation($id:ID!,$nodeIDs:[ID!]!){groupDelNodes(id:$id,nodeIDs:$nodeIDs)}',
+	GROUP_ADD_SUBSCRIPTIONS: 'mutation($id:ID!,$subscriptionIDs:[ID!]!){groupAddSubscriptions(id:$id,subscriptionIDs:$subscriptionIDs)}',
+	GROUP_DEL_SUBSCRIPTIONS: 'mutation($id:ID!,$subscriptionIDs:[ID!]!){groupDelSubscriptions(id:$id,subscriptionIDs:$subscriptionIDs)}',
 	REMOVE_NODES: 'mutation($ids:[ID!]!){removeNodes(ids:$ids)}',
 	RUN: 'mutation{run(dry:false)}'
 };
@@ -1028,6 +1030,49 @@ function sortWorkbenchRows(rows, sortKey, sortDir) {
 	return list;
 }
 
+function analyzeHomeLockState(homeGroup) {
+	const nodes = (homeGroup && homeGroup.nodes) || [];
+	const subs = (homeGroup && homeGroup.subscriptions) || [];
+	let chainInHomeCount = 0;
+	let nonChainManualCount = 0;
+	nodes.forEach(function(n) {
+		if (isChainNode(n))
+			chainInHomeCount++;
+		else
+			nonChainManualCount++;
+	});
+	const boundSubs = [];
+	const boundSubIds = [];
+	let subMatchedCount = 0;
+	subs.forEach(function(s) {
+		const subObj = s && s.subscription;
+		const id = subObj && subObj.id ? String(subObj.id) : '';
+		const tag = (subObj && subObj.tag) ? String(subObj.tag) : (id || '未知订阅');
+		const matchedCount = Number(s && s.matchedCount) || 0;
+		subMatchedCount += matchedCount;
+		if (id) {
+			boundSubs.push({ id: id, tag: tag, matchedCount: matchedCount });
+			boundSubIds.push(id);
+		}
+	});
+	let mode = 'other';
+	if (chainInHomeCount > 0) {
+		mode = (boundSubs.length === 0 && nonChainManualCount === 0) ? 'pure_chain' : 'mixed';
+	} else if (boundSubs.length > 0) {
+		mode = 'subscription_only';
+	}
+	return {
+		mode: mode,
+		manualCount: nodes.length,
+		chainInHomeCount: chainInHomeCount,
+		nonChainManualCount: nonChainManualCount,
+		boundSubs: boundSubs,
+		boundSubIds: boundSubIds,
+		subMatchedCount: subMatchedCount,
+		canUnbindSubs: boundSubIds.length > 0 && nodes.length > 0
+	};
+}
+
 function canRemoveFromHome(homeGroup, removeIds) {
 	if (!homeGroup)
 		return { ok: true, remaining: 0, homeRemoveIds: [] };
@@ -1129,6 +1174,7 @@ const api = {
 	scopeRowsByView: scopeRowsByView,
 	filterWorkbenchRows: filterWorkbenchRows,
 	sortWorkbenchRows: sortWorkbenchRows,
+	analyzeHomeLockState: analyzeHomeLockState,
 	canRemoveFromHome: canRemoveFromHome,
 	assertBalancedGraphQL: assertBalancedGraphQL
 };
