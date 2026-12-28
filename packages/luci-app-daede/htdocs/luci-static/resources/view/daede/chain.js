@@ -126,7 +126,8 @@ function isLegacySchemaError(error) {
 	return msg.indexOf('cachedOnly') >= 0
 		|| msg.indexOf('exitIp') >= 0
 		|| msg.indexOf('exitLoc') >= 0
-		|| msg.indexOf('exitColo') >= 0;
+		|| msg.indexOf('exitColo') >= 0
+		|| msg.indexOf('warm') >= 0;
 }
 
 function dedupeIds(list) {
@@ -189,11 +190,29 @@ function saveExitCache(cache) {
 	} catch (e) {}
 }
 
-function formatLatencyCell(test, emptyLabel) {
+function tierColorClass(tier) {
+	if (tier === 'good' || tier === 'straight')
+		return 'dd-delta-good';
+	if (tier === 'mid' || tier === 'mild')
+		return 'dd-delta-mid';
+	if (tier === 'slow' || tier === 'detour')
+		return 'dd-delta-slow';
+	return '';
+}
+
+function formatLatencyCell(test, emptyLabel, tier) {
 	if (!test)
 		return { text: emptyLabel || '—', cls: '', title: '' };
-	if (test.alive && typeof test.latencyMs === 'number')
-		return { text: test.latencyMs + ' ms', cls: 'dd-delta-good', title: test.testedAt ? ('实测时间: ' + test.testedAt) : '' };
+	if (test.alive && typeof test.latencyMs === 'number') {
+		const warmNote = test.warm === true
+			? '纯 1-RTT（已复用 keep-alive 连接，不含握手耗时）'
+			: '冷启动建连耗时（含 TCP/TLS/代理握手，点重测可刷新）';
+		return {
+			text: test.latencyMs + ' ms',
+			cls: tierColorClass(tier),
+			title: warmNote + (test.testedAt ? ('\n实测时间: ' + test.testedAt) : '')
+		};
+	}
 	const summary = chainModel.summarizeProbeError(test.message);
 	return {
 		text: '不可用 · ' + summary,
@@ -202,15 +221,23 @@ function formatLatencyCell(test, emptyLabel) {
 	};
 }
 
-function formatDeltaCell(row) {
-	if (row.deltaMs == null)
-		return { text: '—', cls: '', title: '' };
-	const label = row.deltaMs <= 0 ? '~0 ms' : ('+' + row.deltaMs + ' ms');
-	const tag = row.deltaTier === 'good' ? ' 近路' : (row.deltaTier === 'mid' ? ' 一般' : ' 绕路');
+function formatHop2Cell(row) {
+	if (row.hop2Ms == null)
+		return { text: '—', cls: '', title: row.chainAlive && !row.warmPair ? '需跳板与链式双方均复用 1-RTT 后才能剥离握手计算纯第二跳距离' : '' };
+	const text = row.hop2Ms <= 0 ? '~0 ms' : ('+' + row.hop2Ms + ' ms');
+	const cls = row.hop2Ms <= 60 ? 'dd-delta-good' : (row.hop2Ms <= 140 ? '' : 'dd-delta-mid');
 	return {
-		text: label + tag,
-		cls: 'dd-delta-' + row.deltaTier,
-		title: '跳板直连 ' + row.jumpLatencyMs + ' ms → 链式端到端 ' + row.chainLatencyMs + ' ms'
+		text: text,
+		cls: cls,
+		title: '纯 1-RTT 第二跳物理距离（跳板 ↔ 落地）：' + row.chainLatencyMs + ' ms - ' + row.jumpLatencyMs + ' ms'
+	};
+}
+
+function formatRouteCell(row) {
+	return {
+		text: row.routeLabel || '—',
+		cls: tierColorClass(row.routeTier),
+		title: row.routeReason || ''
 	};
 }
 
@@ -522,6 +549,7 @@ return view.extend({
 			// Landing observed exit summary strip
 			while (landingFootEl.firstChild) landingFootEl.removeChild(landingFootEl.firstChild);
 			const ls = snap.landingSummary;
+			const rb = snap.routingBaseline;
 			if (ls.sampleCount > 0) {
 				const locLabel = ls.exitRegion
 					? (ls.exitRegion + (ls.exitColo ? (' · ' + ls.exitColo) : ''))
@@ -531,15 +559,18 @@ return view.extend({
 						E('span', { 'class': 'dd-dot' }),
 						'实测落地出口：' + locLabel + (ls.exitIp ? (' · ' + ls.exitIp) : '')
 					]));
+					const baseText = (rb && rb.warmChainCount > 0 && rb.bestTotalMs != null)
+						? (' · 当前最短 1-RTT 基准 ' + rb.bestTotalMs + ' ms' + (rb.bestRegion ? ('（经' + rb.bestRegion + '）') : ''))
+						: '';
 					landingFootEl.appendChild(E('span', { 'class': 'dd-meta' },
-						ls.sampleCount > 1 ? ('（' + ls.sampleCount + ' 条存活链出口一致 ✓）') : '（端到端已验证 ✓）'));
+						(ls.sampleCount > 1 ? ('（' + ls.sampleCount + ' 条存活链出口一致 ✓' + baseText + '）') : ('（端到端已验证 ✓' + baseText + '）'))));
 				} else {
 					landingFootEl.appendChild(E('span', { 'class': 'dd-pill dd-pill-warn' },
 						'出口不一致警告：测得 ' + ls.ips.join(' / ')));
 				}
 			} else {
 				landingFootEl.appendChild(E('span', { 'class': 'dd-meta' },
-					'同一固定落地配多条跳板：横向对比“跳板 T1”“链式 T总”“绕路 Δ”，把近路稳链加入 home。'));
+					'复用 keep-alive 纯 1-RTT 实测（剥离握手耗时）：对比跳板 T1、跳→落 T2 与整链 T总，真实判别物理是否绕路。'));
 			}
 
 			// Other (historical) landings banner
@@ -782,9 +813,10 @@ return view.extend({
 					renderWorkbench();
 				});
 
-				const t1 = formatLatencyCell(r.jumpTest, r.isOrphan ? '—' : '未测');
-				const tTotal = r.chainNode ? formatLatencyCell(r.chainTest, '未测') : { text: '—', cls: '', title: '' };
-				const delta = formatDeltaCell(r);
+				const t1 = formatLatencyCell(r.jumpTest, r.isOrphan ? '—' : '未测', r.t1Tier);
+				const tTotal = r.chainNode ? formatLatencyCell(r.chainTest, '未测', r.routeTier) : { text: '—', cls: '', title: '' };
+				const hop2 = formatHop2Cell(r);
+				const route = formatRouteCell(r);
 
 				let statusElCell;
 				if (r.exitSameAsJump) {
@@ -818,7 +850,8 @@ return view.extend({
 					E('td', {}, formatRegionBadge(r)),
 					E('td', { 'class': 'dd-chain-num-col ' + t1.cls, 'title': t1.title }, t1.text),
 					E('td', { 'class': 'dd-chain-num-col ' + tTotal.cls, 'title': chainTip }, tTotal.text),
-					E('td', { 'class': 'dd-chain-num-col ' + delta.cls, 'title': delta.title }, delta.text),
+					E('td', { 'class': 'dd-chain-num-col ' + hop2.cls, 'title': hop2.title }, hop2.text),
+					E('td', { 'class': 'dd-chain-num-col ' + route.cls, 'title': route.title }, route.text),
 					E('td', {}, statusElCell)
 				]);
 			});
@@ -828,9 +861,10 @@ return view.extend({
 					E('th', { 'class': 'dd-chain-chk' }, masterChk),
 					sortTh('跳板节点（协议 · 订阅）', 'name', '按节点名排序'),
 					sortTh('出口地区', 'region', '按出口地区排序（实测优先）'),
-					sortTh('跳板 T1', 't1', '按跳板直连延迟排序（存活优先，不可用垫底）'),
-					sortTh('链式 T总', 'ttotal', '按链式端到端延迟排序（存活优先，不可用垫底）'),
-					sortTh('绕路 Δ', 'delta', '按 T总 - T1 绕路增量排序，越小越近路'),
+					sortTh('跳板 T1', 't1', '按跳板纯 1-RTT 延迟排序（存活优先，不可用垫底）'),
+					sortTh('链式 T总', 'ttotal', '按链式端到端纯 1-RTT 排序（存活优先，不可用垫底）'),
+					sortTh('跳→落 T2', 'hop2', '按第二跳物理距离（T总 - T1，纯 1-RTT）排序'),
+					sortTh('物理路由', 'route', '按物理直顺 / 绕路冗余排序（直顺优先）'),
 					sortTh('状态', 'status', '按 home / 已建链 / 未建链排序')
 				])),
 				E('tbody', {}, trs)
@@ -1035,7 +1069,7 @@ return view.extend({
 					+ (reused ? ('（复用 ' + reused + ' 条）') : '')
 					+ (skippedDead ? ('，自动跳过 ' + skippedDead + ' 条不可用跳板') : '')
 					+ '；端到端存活 ' + alive + '/' + uniqChains.length
-					+ '。可切到“已建链”或点“绕路 Δ / 链式 T总”表头挑选最优节点加入 home。'
+					+ '。可切到“已建链”或点“物理路由 / 链式 T总”表头挑选物理直顺的最优节点加入 home。'
 					+ (importErrors.length ? (' 失败：' + importErrors.join('; ')) : ''),
 					alive ? 'ok' : 'err'
 				);

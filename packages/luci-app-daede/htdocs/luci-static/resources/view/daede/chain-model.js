@@ -10,10 +10,10 @@ const GQL = {
 	HOME: 'query{group(name:"home"){id policy nodes{id name protocol tag link address} subscriptions{subscription{id tag} matchedCount}}}',
 	SUBSCRIPTIONS: 'query{subscriptions{id tag nodes(first:1000){edges{id name protocol link address}}}}',
 	NODES: 'query{nodes(first:1000){edges{id name protocol tag link address}}}',
-	NODE_LATENCIES: 'query($ids:[ID!],$cachedOnly:Boolean){nodeLatencies(ids:$ids,cachedOnly:$cachedOnly){id latencyMs alive testedAt message exitIp exitLoc exitColo}}',
+	NODE_LATENCIES: 'query($ids:[ID!],$cachedOnly:Boolean){nodeLatencies(ids:$ids,cachedOnly:$cachedOnly){id latencyMs alive testedAt message exitIp exitLoc exitColo warm}}',
 	NODE_LATENCIES_LEGACY: 'query($ids:[ID!]){nodeLatencies(ids:$ids){id latencyMs alive testedAt message}}',
 	IMPORT_NODES: 'mutation($args:[ImportArgument!]!){importNodes(rollbackError:false,args:$args){link error node{id name protocol tag link address}}}',
-	TEST_LATENCIES: 'mutation($ids:[ID!]){testNodeLatencies(ids:$ids){id latencyMs alive testedAt message exitIp exitLoc exitColo}}',
+	TEST_LATENCIES: 'mutation($ids:[ID!]){testNodeLatencies(ids:$ids){id latencyMs alive testedAt message exitIp exitLoc exitColo warm}}',
 	TEST_LATENCIES_LEGACY: 'mutation($ids:[ID!]){testNodeLatencies(ids:$ids){id latencyMs alive testedAt message}}',
 	GROUP_ADD_NODES: 'mutation($id:ID!,$nodeIDs:[ID!]!){groupAddNodes(id:$id,nodeIDs:$nodeIDs)}',
 	GROUP_DEL_NODES: 'mutation($id:ID!,$nodeIDs:[ID!]!){groupDelNodes(id:$id,nodeIDs:$nodeIDs)}',
@@ -74,6 +74,18 @@ const COUNTRY_CODE_TO_REGION = {
 	CN: '中国'
 };
 
+const CONTINENT_BY_LOC = {
+	CN: 'ASIA', HK: 'ASIA', TW: 'ASIA', MO: 'ASIA', JP: 'ASIA', KR: 'ASIA',
+	SG: 'ASIA', MY: 'ASIA', TH: 'ASIA', VN: 'ASIA', PH: 'ASIA', ID: 'ASIA', IN: 'ASIA',
+	US: 'NA', CA: 'NA', MX: 'NA',
+	GB: 'EU', UK: 'EU', NL: 'EU', DE: 'EU', FR: 'EU', CH: 'EU', SE: 'EU',
+	IT: 'EU', ES: 'EU', PL: 'EU', FI: 'EU', IE: 'EU', NO: 'EU', DK: 'EU',
+	AT: 'EU', BE: 'EU', CZ: 'EU', PT: 'EU', RU: 'EU', TR: 'EU', UA: 'EU',
+	AU: 'OCE', NZ: 'OCE',
+	BR: 'SA', AR: 'SA', CL: 'SA', CO: 'SA',
+	AE: 'ME', IL: 'ME', SA: 'ME', QA: 'ME'
+};
+
 const CANONICAL_REGION_ORDER = REGION_RULES.map(function(r) { return r[0]; });
 const PSEUDO_NODE_RE = /套餐到期|距离下次重置|剩余流量|官网|到期时间|重置时间/;
 const DISALLOWED_JUMP_PROTOCOLS = { direct: true, block: true };
@@ -92,6 +104,31 @@ function regionFromLoc(loc) {
 	if (!/^[A-Z]{2}$/.test(code) || code === 'XX')
 		return '';
 	return COUNTRY_CODE_TO_REGION[code] || code;
+}
+
+function continentOfLoc(loc) {
+	const code = String(loc || '').trim().toUpperCase();
+	return CONTINENT_BY_LOC[code] || '';
+}
+
+// Physical backtrack check for an East-Asia origin routing via jump -> landing:
+// going West to Europe to reach North America/Asia/Oceania (or crossing the
+// Pacific to North America to reach Europe) always adds a huge geometric detour,
+// whereas Japan/East-Asia -> North America lies on the Pacific great-circle arc.
+function isCrossContinentBacktrack(jumpLoc, landingLoc) {
+	const jc = continentOfLoc(jumpLoc);
+	const lc = continentOfLoc(landingLoc);
+	if (!jc || !lc || jc === lc)
+		return false;
+	if (jc === 'EU' && (lc === 'NA' || lc === 'ASIA' || lc === 'OCE'))
+		return true;
+	if (jc === 'SA' && (lc === 'ASIA' || lc === 'OCE' || lc === 'EU'))
+		return true;
+	if (jc === 'OCE' && (lc === 'EU' || lc === 'NA'))
+		return true;
+	if (jc === 'NA' && lc === 'EU')
+		return true;
+	return false;
 }
 
 function exitCacheKey(node) {
@@ -384,14 +421,112 @@ function findMatchedJump(chainLink, jumpLookup) {
 	return jumpLookup.byExact[jlink] || jumpLookup.byBase[stripFragment(jlink)] || null;
 }
 
-function classifyDelta(deltaMs) {
-	if (deltaMs == null || !isFinite(deltaMs))
+function classifyT1(latencyMs, warm) {
+	if (latencyMs == null || !isFinite(latencyMs))
 		return 'none';
-	if (deltaMs <= 120)
+	if (!warm)
+		return 'cold';
+	if (latencyMs <= 190)
 		return 'good';
-	if (deltaMs <= 260)
+	if (latencyMs <= 280)
 		return 'mid';
 	return 'slow';
+}
+
+function evaluatePhysicalRoute(row, baseline) {
+	if (!row || !row.chainNode || !row.chainAlive) {
+		return {
+			routeTier: 'none',
+			detourMs: null,
+			routeLabel: '—',
+			routeReason: ''
+		};
+	}
+	if (!row.chainWarm) {
+		return {
+			routeTier: 'cold',
+			detourMs: null,
+			routeLabel: '含握手',
+			routeReason: '对端未复用 keep-alive，当前延迟包含 TCP/TLS/SOCKS5 握手耗时，无法直接判别物理绕路'
+		};
+	}
+
+	const landingLoc = row.chainExitLoc || (baseline && baseline.landingLoc) || '';
+	const landingRegion = regionFromLoc(landingLoc) || '落地';
+	const backtrack = isCrossContinentBacktrack(row.exitLoc, landingLoc);
+	const hopDesc = row.hop2Ms != null
+		? ('跳板 ' + row.jumpLatencyMs + ' ms + 跳→落 ' + (row.hop2Ms <= 0 ? '~0' : row.hop2Ms) + ' ms = 端到端 ' + row.chainLatencyMs + ' ms')
+		: ('端到端 1-RTT ' + row.chainLatencyMs + ' ms');
+
+	if (baseline && baseline.warmChainCount >= 2 && baseline.bestTotalMs != null) {
+		const detourMs = Math.max(0, row.chainLatencyMs - baseline.bestTotalMs);
+		const straightCap = Math.max(35, Math.round(baseline.bestTotalMs * 0.15));
+		const mildCap = Math.max(95, Math.round(baseline.bestTotalMs * 0.40));
+
+		let cause = '比当前最短路（' + baseline.bestTotalMs + ' ms）多 +' + detourMs + ' ms';
+		if (backtrack) {
+			cause = '经 ' + row.region + '→' + landingRegion + ' 跨洲折返，' + cause;
+		} else if (row.hop2Ms != null && baseline.bestHop2Ms != null && (row.hop2Ms - baseline.bestHop2Ms) >= Math.max(30, detourMs * 0.55)) {
+			cause = '第二跳偏远（跳→落 ' + row.hop2Ms + ' ms），' + cause;
+		} else if (row.jumpWarm && baseline.bestT1Ms != null && (row.jumpLatencyMs - baseline.bestT1Ms) >= Math.max(30, detourMs * 0.55)) {
+			cause = '第一跳偏慢（跳板 ' + row.jumpLatencyMs + ' ms），' + cause;
+		}
+
+		if (backtrack && row.chainLatencyMs >= 290) {
+			return {
+				routeTier: 'detour',
+				detourMs: detourMs,
+				routeLabel: detourMs > 0 ? ('跨洲绕路 +' + detourMs + 'ms') : '跨洲绕路',
+				routeReason: hopDesc + '；' + cause
+			};
+		}
+		if (detourMs <= straightCap) {
+			return {
+				routeTier: 'straight',
+				detourMs: detourMs,
+				routeLabel: detourMs === 0 ? '直顺 · 最短' : '直顺',
+				routeReason: hopDesc + '（距当前最短路 +' + detourMs + ' ms，处于物理大圆直顺区间）'
+			};
+		}
+		if (detourMs <= mildCap) {
+			return {
+				routeTier: 'mild',
+				detourMs: detourMs,
+				routeLabel: '轻绕 +' + detourMs + 'ms',
+				routeReason: hopDesc + '；' + cause
+			};
+		}
+		return {
+			routeTier: 'detour',
+			detourMs: detourMs,
+			routeLabel: '绕路 +' + detourMs + 'ms',
+			routeReason: hopDesc + '；' + cause
+		};
+	}
+
+	// Single warm chain fallback (no sibling chain baseline yet)
+	if (backtrack && row.chainLatencyMs >= 290) {
+		return {
+			routeTier: 'detour',
+			detourMs: null,
+			routeLabel: '跨洲绕路',
+			routeReason: hopDesc + '；经 ' + row.region + '→' + landingRegion + ' 跨洲折返，建议改选顺路地区跳板'
+		};
+	}
+	if (row.hop2Ms != null && row.hop2Ms <= 60 && row.chainLatencyMs <= 240) {
+		return {
+			routeTier: 'straight',
+			detourMs: 0,
+			routeLabel: '直顺',
+			routeReason: hopDesc + '（跳板紧邻落地，物理路径直顺）'
+		};
+	}
+	return {
+		routeTier: 'single',
+		detourMs: null,
+		routeLabel: '单链待比对',
+		routeReason: hopDesc + '；再测 1~2 条不同地区跳板即可建立同落地最短路基准'
+	};
 }
 
 function buildWorkbenchRows(opts) {
@@ -403,6 +538,7 @@ function buildWorkbenchRows(opts) {
 	const homeSet = {};
 	(o.homeNodeIds || []).forEach(function(id) { homeSet[id] = true; });
 	const jumpLookup = o.jumpLookup || buildJumpLookup(jumps);
+
 	let targetLanding = String(o.currentLandingBase || '').trim();
 	if (!targetLanding && chainNodes.length) {
 		const distinctBases = {};
@@ -477,7 +613,10 @@ function buildWorkbenchRows(opts) {
 		const chainTest = chainNode ? (testMap[chainNode.id] || null) : null;
 		const jumpAlive = !!(jumpTest && jumpTest.alive && typeof jumpTest.latencyMs === 'number');
 		const chainAlive = !!(chainTest && chainTest.alive && typeof chainTest.latencyMs === 'number');
-		const deltaMs = (chainAlive && jumpAlive) ? (chainTest.latencyMs - jumpTest.latencyMs) : null;
+		const jumpWarm = !!(jumpAlive && jumpTest.warm === true);
+		const chainWarm = !!(chainAlive && chainTest.warm === true);
+		const warmPair = !!(jumpWarm && chainWarm);
+		const hop2Ms = warmPair ? (chainTest.latencyMs - jumpTest.latencyMs) : null;
 		const cacheK = jump ? (jump.cacheKey || exitCacheKey(jump)) : '';
 		const cached = cacheK ? (cachedExits[cacheK] || null) : null;
 		const reg = jump
@@ -516,16 +655,23 @@ function buildWorkbenchRows(opts) {
 			exitIp: reg.exitIp,
 			jumpTest: jumpTest,
 			jumpAlive: jumpAlive,
+			jumpWarm: jumpWarm,
 			jumpLatencyMs: jumpAlive ? jumpTest.latencyMs : null,
+			t1Tier: classifyT1(jumpAlive ? jumpTest.latencyMs : null, jumpWarm),
 			chainTest: chainTest,
 			chainAlive: chainAlive,
+			chainWarm: chainWarm,
 			chainLatencyMs: chainAlive ? chainTest.latencyMs : null,
 			chainExitIp: chainExitIp,
 			chainExitLoc: chainExitLoc,
 			chainExitColo: chainExitColo,
 			exitSameAsJump: exitSameAsJump,
-			deltaMs: deltaMs,
-			deltaTier: classifyDelta(deltaMs),
+			warmPair: warmPair,
+			hop2Ms: hop2Ms,
+			routeTier: 'none',
+			detourMs: null,
+			routeLabel: '—',
+			routeReason: '',
 			inHome: inHome,
 			stageRank: inHome ? 2 : (chainNode ? 1 : 0)
 		};
@@ -566,10 +712,36 @@ function buildWorkbenchRows(opts) {
 		exitColo: sampleColo
 	};
 
+	// Build physical shortest-path baseline across warm alive chains
+	const warmChains = rows.filter(function(r) { return r.chainWarm; });
+	let bestRow = null;
+	warmChains.forEach(function(r) {
+		if (!bestRow || r.chainLatencyMs < bestRow.chainLatencyMs)
+			bestRow = r;
+	});
+	const routingBaseline = {
+		warmChainCount: warmChains.length,
+		bestTotalMs: bestRow ? bestRow.chainLatencyMs : null,
+		bestT1Ms: bestRow && bestRow.jumpWarm ? bestRow.jumpLatencyMs : null,
+		bestHop2Ms: bestRow ? bestRow.hop2Ms : null,
+		bestRegion: bestRow ? bestRow.region : '',
+		landingLoc: landingSummary.exitLoc,
+		landingRegion: landingSummary.exitRegion
+	};
+
+	rows.forEach(function(r) {
+		const verdict = evaluatePhysicalRoute(r, routingBaseline);
+		r.routeTier = verdict.routeTier;
+		r.detourMs = verdict.detourMs;
+		r.routeLabel = verdict.routeLabel;
+		r.routeReason = verdict.routeReason;
+	});
+
 	return {
 		rows: rows,
 		otherLandingGroups: otherLandingGroups,
-		landingSummary: landingSummary
+		landingSummary: landingSummary,
+		routingBaseline: routingBaseline
 	};
 }
 
@@ -681,7 +853,8 @@ function filterWorkbenchRows(rows, opts) {
 				r.exitColo,
 				r.exitIp,
 				r.chainExitIp,
-				r.chainExitColo
+				r.chainExitColo,
+				r.routeLabel
 			].join(' ').toLowerCase();
 			for (let i = 0; i < tokens.length; i++) {
 				const tok = tokens[i];
@@ -723,8 +896,8 @@ function sortWorkbenchRows(rows, sortKey, sortDir) {
 		return 3;
 	}
 
-	function deltaTierRank(r) {
-		if (r.deltaMs != null && isFinite(r.deltaMs))
+	function hop2Tier(r) {
+		if (r.hop2Ms != null && isFinite(r.hop2Ms))
 			return 0;
 		if (r.chainAlive)
 			return 1;
@@ -733,6 +906,17 @@ function sortWorkbenchRows(rows, sortKey, sortDir) {
 		if (!r.chainNode)
 			return 3;
 		return 4;
+	}
+
+	function routeRank(r) {
+		if (r.routeTier === 'straight') return 0;
+		if (r.routeTier === 'mild') return 1;
+		if (r.routeTier === 'detour') return 2;
+		if (r.routeTier === 'single') return 3;
+		if (r.routeTier === 'cold') return 4;
+		if (r.chainNode && !r.chainTest) return 5;
+		if (!r.chainNode) return 6;
+		return 7;
 	}
 
 	function regionSourceRank(s) {
@@ -784,12 +968,8 @@ function sortWorkbenchRows(rows, sortKey, sortDir) {
 				return ta - tb;
 			if (ta === 0 && a.chainLatencyMs !== b.chainLatencyMs)
 				return (a.chainLatencyMs - b.chainLatencyMs) * mult;
-			if (ta === 0) {
-				const da = a.deltaMs == null ? 1e9 : a.deltaMs;
-				const db = b.deltaMs == null ? 1e9 : b.deltaMs;
-				if (da !== db)
-					return da - db;
-			}
+			if (ta === 0 && a.hop2Ms != null && b.hop2Ms != null && a.hop2Ms !== b.hop2Ms)
+				return a.hop2Ms - b.hop2Ms;
 			const t1a = t1Tier(a);
 			const t1b = t1Tier(b);
 			if (t1a !== t1b)
@@ -798,15 +978,37 @@ function sortWorkbenchRows(rows, sortKey, sortDir) {
 				return a.jumpLatencyMs - b.jumpLatencyMs;
 			return cmpName(a, b);
 		}
-		if (key === 'delta') {
-			const ta = deltaTierRank(a);
-			const tb = deltaTierRank(b);
+		if (key === 'hop2') {
+			const ta = hop2Tier(a);
+			const tb = hop2Tier(b);
 			if (ta !== tb)
 				return ta - tb;
-			if (ta === 0 && a.deltaMs !== b.deltaMs)
-				return (a.deltaMs - b.deltaMs) * mult;
+			if (ta === 0 && a.hop2Ms !== b.hop2Ms)
+				return (a.hop2Ms - b.hop2Ms) * mult;
 			if (a.chainAlive && b.chainAlive && a.chainLatencyMs !== b.chainLatencyMs)
 				return a.chainLatencyMs - b.chainLatencyMs;
+			return cmpName(a, b);
+		}
+		if (key === 'route') {
+			const ra = routeRank(a);
+			const rb = routeRank(b);
+			const aClassified = ra <= 2;
+			const bClassified = rb <= 2;
+			if (aClassified !== bClassified)
+				return aClassified ? -1 : 1;
+			if (aClassified && bClassified) {
+				if (ra !== rb)
+					return (ra - rb) * mult;
+				const da = a.detourMs == null ? 1e9 : a.detourMs;
+				const db = b.detourMs == null ? 1e9 : b.detourMs;
+				if (da !== db)
+					return (da - db) * mult;
+				if (a.chainLatencyMs !== b.chainLatencyMs)
+					return (a.chainLatencyMs - b.chainLatencyMs) * mult;
+				return cmpName(a, b);
+			}
+			if (ra !== rb)
+				return ra - rb;
 			return cmpName(a, b);
 		}
 		if (key === 'status') {
@@ -898,6 +1100,8 @@ const api = {
 	COUNTRY_CODE_TO_REGION: COUNTRY_CODE_TO_REGION,
 	detectRegion: detectRegion,
 	regionFromLoc: regionFromLoc,
+	continentOfLoc: continentOfLoc,
+	isCrossContinentBacktrack: isCrossContinentBacktrack,
 	exitCacheKey: exitCacheKey,
 	resolveJumpRegion: resolveJumpRegion,
 	summarizeProbeError: summarizeProbeError,
@@ -919,7 +1123,8 @@ const api = {
 	protocolFacetCounts: protocolFacetCounts,
 	buildJumpLookup: buildJumpLookup,
 	findMatchedJump: findMatchedJump,
-	classifyDelta: classifyDelta,
+	classifyT1: classifyT1,
+	evaluatePhysicalRoute: evaluatePhysicalRoute,
 	buildWorkbenchRows: buildWorkbenchRows,
 	scopeRowsByView: scopeRowsByView,
 	filterWorkbenchRows: filterWorkbenchRows,
