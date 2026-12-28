@@ -331,8 +331,8 @@ return view.extend({
 				groupSummary.className = 'dd-conv-group-summary';
 			} else if (isDaed) {
 				groupSummary.textContent = existing
-					? _('Update subscription "%s" with %d selected nodes in default group "node".').format(name, count)
-					: _('Import %d selected nodes as subscription "%s" into default group "node".').format(count, name);
+					? _('Update subscription "%s" with %d selected nodes in default group "proxy".').format(name, count)
+					: _('Import %d selected nodes as subscription "%s" into default group "proxy".').format(count, name);
 				groupSummary.className = 'dd-conv-group-summary';
 			} else if (existing && count === 0) {
 				groupSummary.textContent = _('Node group "%s" is available on %s. Select nodes above to update it.').format(name, state.target);
@@ -875,12 +875,12 @@ return view.extend({
 				const failed = rows.filter(function(r) { return !!r.error && r.error !== 'node already exists'; }).length;
 
 				const oldManagedGroup = airportSync.findManagedGroup(before.groups, existingAirport);
-				const proxyGroup = airportSync.findGroupByName(before.groups, 'node');
+				const proxyGroup = airportSync.findGroupByName(before.groups, 'proxy');
 				const ensureGroup = proxyGroup
 					? Promise.resolve(proxyGroup.id)
 					: graphQL(endpoint,
 						'mutation CreateGroup($name:String!,$policy:Policy!){createGroup(name:$name,policy:$policy){id}}',
-						{ name: 'node', policy: 'min_moving_avg' }, token).then(function(value) {
+						{ name: 'proxy', policy: 'min_moving_avg' }, token).then(function(value) {
 							createdGroupId = value.createGroup.id;
 							return createdGroupId;
 						});
@@ -889,8 +889,8 @@ return view.extend({
 						groupReady = true;
 						snapshotCommitted = true;
 						const cleanup = [];
-						// Migrate converter-managed airport groups to node, but never
-						// disturb node's existing nodes or other subscriptions.
+						// Migrate converter-managed airport groups to proxy, but never
+						// disturb proxy's existing nodes or other subscriptions.
 						if (oldManagedGroup && oldManagedGroup.id !== groupId)
 							cleanup.push(graphQL(endpoint, 'mutation RmG($id:ID!){removeGroup(id:$id)}', { id: oldManagedGroup.id }, token).catch(function() {}));
 						if (oldNodeIds.length)

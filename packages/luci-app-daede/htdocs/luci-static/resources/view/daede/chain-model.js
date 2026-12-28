@@ -7,7 +7,7 @@ const CHAIN_TAG_PREFIX = 'chain~';
 const OTHER_REGION = '其他';
 
 const GQL = {
-	HOME: 'query{group(name:"home"){id policy nodes{id name protocol tag link address} subscriptions{subscription{id tag} matchedCount}}}',
+	GROUPS: 'query{groups{id name policy nodes{id name protocol tag link address} subscriptions{subscription{id tag} nameFilterRegex matchedCount}}}',
 	SUBSCRIPTIONS: 'query{subscriptions{id tag nodes(first:1000){edges{id name protocol link address}}}}',
 	NODES: 'query{nodes(first:1000){edges{id name protocol tag link address}}}',
 	NODE_LATENCIES: 'query($ids:[ID!],$cachedOnly:Boolean){nodeLatencies(ids:$ids,cachedOnly:$cachedOnly){id latencyMs alive testedAt message exitIp exitLoc exitColo warm}}',
@@ -17,7 +17,7 @@ const GQL = {
 	TEST_LATENCIES_LEGACY: 'mutation($ids:[ID!]){testNodeLatencies(ids:$ids){id latencyMs alive testedAt message}}',
 	GROUP_ADD_NODES: 'mutation($id:ID!,$nodeIDs:[ID!]!){groupAddNodes(id:$id,nodeIDs:$nodeIDs)}',
 	GROUP_DEL_NODES: 'mutation($id:ID!,$nodeIDs:[ID!]!){groupDelNodes(id:$id,nodeIDs:$nodeIDs)}',
-	GROUP_ADD_SUBSCRIPTIONS: 'mutation($id:ID!,$subscriptionIDs:[ID!]!){groupAddSubscriptions(id:$id,subscriptionIDs:$subscriptionIDs)}',
+	GROUP_ADD_SUBSCRIPTIONS: 'mutation($id:ID!,$subscriptionIDs:[ID!]!,$nameFilterRegex:String){groupAddSubscriptions(id:$id,subscriptionIDs:$subscriptionIDs,nameFilterRegex:$nameFilterRegex)}',
 	GROUP_DEL_SUBSCRIPTIONS: 'mutation($id:ID!,$subscriptionIDs:[ID!]!){groupDelSubscriptions(id:$id,subscriptionIDs:$subscriptionIDs)}',
 	REMOVE_NODES: 'mutation($ids:[ID!]!){removeNodes(ids:$ids)}',
 	RUN: 'mutation{run(dry:false)}'
@@ -531,14 +531,48 @@ function evaluatePhysicalRoute(row, baseline) {
 	};
 }
 
+function groupSortRank(name) {
+	const n = String(name || '').toLowerCase();
+	if (n === 'us')
+		return 0;
+	if (n === 'nonus')
+		return 1;
+	if (n === 'proxy')
+		return 3;
+	return 2;
+}
+
+function orderTargetGroups(groups) {
+	return (groups || []).filter(function(g) { return g && g.name; }).slice().sort(function(a, b) {
+		const ra = groupSortRank(a.name);
+		const rb = groupSortRank(b.name);
+		if (ra !== rb)
+			return ra - rb;
+		return String(a.name).localeCompare(String(b.name));
+	});
+}
+
+function pickTargetGroup(groups, preferredName) {
+	const ordered = orderTargetGroups(groups);
+	if (!ordered.length)
+		return null;
+	if (preferredName) {
+		const hit = ordered.find(function(g) { return g.name === preferredName; });
+		if (hit)
+			return hit;
+	}
+	return ordered[0];
+}
+
 function buildWorkbenchRows(opts) {
 	const o = opts || {};
 	const jumps = o.jumps || [];
 	const chainNodes = o.chainNodes || [];
 	const testMap = o.tests || {};
 	const cachedExits = o.cachedExits || {};
-	const homeSet = {};
-	(o.homeNodeIds || []).forEach(function(id) { homeSet[id] = true; });
+	const targetSet = {};
+	(o.targetNodeIds || []).forEach(function(id) { targetSet[id] = true; });
+	const otherGroupMap = o.otherGroupNamesByNodeId || {};
 	const jumpLookup = o.jumpLookup || buildJumpLookup(jumps);
 
 	let targetLanding = String(o.currentLandingBase || '').trim();
@@ -552,8 +586,16 @@ function buildWorkbenchRows(opts) {
 				baseList.push(b);
 			}
 		});
-		if (baseList.length === 1)
-			targetLanding = baseList[0];
+		if (baseList.length === 1) {
+			const soleBase = baseList[0];
+			const ownedOnlyElsewhere = chainNodes.some(function(c) {
+				return extractLandingFromChain(c).base === soleBase && !targetSet[c.id] && (otherGroupMap[c.id] || []).length > 0;
+			}) && !chainNodes.some(function(c) {
+				return extractLandingFromChain(c).base === soleBase && !!targetSet[c.id];
+			});
+			if (!ownedOnlyElsewhere)
+				targetLanding = soleBase;
+		}
 	}
 
 	const currentChains = [];
@@ -572,21 +614,26 @@ function buildWorkbenchRows(opts) {
 				label: info.label,
 				host: info.host,
 				count: 0,
-				homeCount: 0,
+				targetCount: 0,
+				otherGroups: [],
 				nodeIds: []
 			};
 			otherOrder.push(info.base);
 		}
 		otherByBase[info.base].count++;
-		if (homeSet[c.id])
-			otherByBase[info.base].homeCount++;
+		if (targetSet[c.id])
+			otherByBase[info.base].targetCount++;
+		(otherGroupMap[c.id] || []).forEach(function(gn) {
+			if (otherByBase[info.base].otherGroups.indexOf(gn) < 0)
+				otherByBase[info.base].otherGroups.push(gn);
+		});
 		otherByBase[info.base].nodeIds.push(c.id);
 	});
 
 	const otherLandingGroups = otherOrder.map(function(b) { return otherByBase[b]; });
 
-	// Map matched jumps -> primary chainNode (prefer one in home); preserve any
-	// extra duplicate chains for the same jump so none are silently hidden.
+	// Map matched jumps -> primary chainNode (prefer one in target group); preserve
+	// any extra duplicate chains for the same jump so none are silently hidden.
 	const chainByJumpId = {};
 	const extraChains = [];
 	const orphanChains = [];
@@ -599,7 +646,7 @@ function buildWorkbenchRows(opts) {
 		const prev = chainByJumpId[matched.id];
 		if (!prev) {
 			chainByJumpId[matched.id] = c;
-		} else if (!homeSet[prev.id] && homeSet[c.id]) {
+		} else if (!targetSet[prev.id] && targetSet[c.id]) {
 			extraChains.push({ jump: matched, chainNode: prev });
 			chainByJumpId[matched.id] = c;
 		} else {
@@ -624,7 +671,8 @@ function buildWorkbenchRows(opts) {
 		const reg = jump
 			? resolveJumpRegion(jump, jumpTest, cached)
 			: { region: OTHER_REGION, source: 'unknown', exitLoc: '', exitColo: '', exitIp: '' };
-		const inHome = !!(chainNode && homeSet[chainNode.id]);
+		const inTarget = !!(chainNode && targetSet[chainNode.id]);
+		const otherGroups = (chainNode && otherGroupMap[chainNode.id]) ? otherGroupMap[chainNode.id].slice() : [];
 		const chainExitIp = chainAlive && chainTest.exitIp ? String(chainTest.exitIp).trim() : '';
 		const chainExitLoc = chainAlive && chainTest.exitLoc ? String(chainTest.exitLoc).trim().toUpperCase() : '';
 		const chainExitColo = chainAlive && chainTest.exitColo ? String(chainTest.exitColo).trim().toUpperCase() : '';
@@ -674,8 +722,9 @@ function buildWorkbenchRows(opts) {
 			detourMs: null,
 			routeLabel: '—',
 			routeReason: '',
-			inHome: inHome,
-			stageRank: inHome ? 2 : (chainNode ? 1 : 0)
+			inTarget: inTarget,
+			otherGroups: otherGroups,
+			stageRank: inTarget ? 2 : (chainNode ? 1 : 0)
 		};
 	}
 
@@ -748,7 +797,7 @@ function buildWorkbenchRows(opts) {
 }
 
 function isRowDead(row, viewMode) {
-	if (viewMode === 'chained' || viewMode === 'home')
+	if (viewMode === 'chained' || viewMode === 'group')
 		return !!(row.chainTest && !row.chainTest.alive);
 	if (row.chainNode && row.chainTest)
 		return !row.chainTest.alive;
@@ -757,8 +806,8 @@ function isRowDead(row, viewMode) {
 
 function scopeRowsByView(rows, viewMode) {
 	const mode = String(viewMode || 'all');
-	if (mode === 'home')
-		return (rows || []).filter(function(r) { return r.inHome; });
+	if (mode === 'group')
+		return (rows || []).filter(function(r) { return r.inTarget; });
 	if (mode === 'chained')
 		return (rows || []).filter(function(r) { return !!r.chainNode; });
 	return (rows || []).slice();
@@ -1030,14 +1079,14 @@ function sortWorkbenchRows(rows, sortKey, sortDir) {
 	return list;
 }
 
-function analyzeHomeLockState(homeGroup) {
-	const nodes = (homeGroup && homeGroup.nodes) || [];
-	const subs = (homeGroup && homeGroup.subscriptions) || [];
-	let chainInHomeCount = 0;
+function analyzeGroupLockState(group) {
+	const nodes = (group && group.nodes) || [];
+	const subs = (group && group.subscriptions) || [];
+	let chainInGroupCount = 0;
 	let nonChainManualCount = 0;
 	nodes.forEach(function(n) {
 		if (isChainNode(n))
-			chainInHomeCount++;
+			chainInGroupCount++;
 		else
 			nonChainManualCount++;
 	});
@@ -1049,14 +1098,15 @@ function analyzeHomeLockState(homeGroup) {
 		const id = subObj && subObj.id ? String(subObj.id) : '';
 		const tag = (subObj && subObj.tag) ? String(subObj.tag) : (id || '未知订阅');
 		const matchedCount = Number(s && s.matchedCount) || 0;
+		const nameFilterRegex = s && s.nameFilterRegex ? String(s.nameFilterRegex) : '';
 		subMatchedCount += matchedCount;
 		if (id) {
-			boundSubs.push({ id: id, tag: tag, matchedCount: matchedCount });
+			boundSubs.push({ id: id, tag: tag, nameFilterRegex: nameFilterRegex, matchedCount: matchedCount });
 			boundSubIds.push(id);
 		}
 	});
 	let mode = 'other';
-	if (chainInHomeCount > 0) {
+	if (chainInGroupCount > 0) {
 		mode = (boundSubs.length === 0 && nonChainManualCount === 0) ? 'pure_chain' : 'mixed';
 	} else if (boundSubs.length > 0) {
 		mode = 'subscription_only';
@@ -1064,7 +1114,7 @@ function analyzeHomeLockState(homeGroup) {
 	return {
 		mode: mode,
 		manualCount: nodes.length,
-		chainInHomeCount: chainInHomeCount,
+		chainInGroupCount: chainInGroupCount,
 		nonChainManualCount: nonChainManualCount,
 		boundSubs: boundSubs,
 		boundSubIds: boundSubIds,
@@ -1073,23 +1123,44 @@ function analyzeHomeLockState(homeGroup) {
 	};
 }
 
-function canRemoveFromHome(homeGroup, removeIds) {
-	if (!homeGroup)
-		return { ok: true, remaining: 0, homeRemoveIds: [] };
+function canRemoveFromGroup(group, removeIds) {
+	if (!group)
+		return { ok: true, remaining: 0, groupRemoveIds: [] };
 	const removeSet = {};
 	(removeIds || []).forEach(function(id) { removeSet[id] = true; });
-	const nodes = homeGroup.nodes || [];
-	const homeRemoveIds = nodes.filter(function(n) { return !!removeSet[n.id]; }).map(function(n) { return n.id; });
-	const remainingManual = nodes.length - homeRemoveIds.length;
+	const nodes = group.nodes || [];
+	const groupRemoveIds = nodes.filter(function(n) { return !!removeSet[n.id]; }).map(function(n) { return n.id; });
+	const remainingManual = nodes.length - groupRemoveIds.length;
 	let subMatched = 0;
-	(homeGroup.subscriptions || []).forEach(function(s) {
+	(group.subscriptions || []).forEach(function(s) {
 		subMatched += Number(s && s.matchedCount) || 0;
 	});
 	const remaining = remainingManual + subMatched;
 	return {
-		ok: !homeRemoveIds.length || remaining > 0,
+		ok: !groupRemoveIds.length || remaining > 0,
 		remaining: remaining,
-		homeRemoveIds: homeRemoveIds
+		groupRemoveIds: groupRemoveIds
+	};
+}
+
+function canDeleteNodesAcrossGroups(groups, removeIds) {
+	const blockedGroups = [];
+	const affectedGroups = [];
+	(groups || []).forEach(function(g) {
+		if (!g)
+			return;
+		const guard = canRemoveFromGroup(g, removeIds);
+		if (!guard.groupRemoveIds.length)
+			return;
+		if (!guard.ok)
+			blockedGroups.push(g.name || g.id);
+		else
+			affectedGroups.push({ group: g, removeIds: guard.groupRemoveIds });
+	});
+	return {
+		ok: blockedGroups.length === 0,
+		blockedGroups: blockedGroups,
+		affectedGroups: affectedGroups
 	};
 }
 
@@ -1170,12 +1241,15 @@ const api = {
 	findMatchedJump: findMatchedJump,
 	classifyT1: classifyT1,
 	evaluatePhysicalRoute: evaluatePhysicalRoute,
+	orderTargetGroups: orderTargetGroups,
+	pickTargetGroup: pickTargetGroup,
 	buildWorkbenchRows: buildWorkbenchRows,
 	scopeRowsByView: scopeRowsByView,
 	filterWorkbenchRows: filterWorkbenchRows,
 	sortWorkbenchRows: sortWorkbenchRows,
-	analyzeHomeLockState: analyzeHomeLockState,
-	canRemoveFromHome: canRemoveFromHome,
+	analyzeGroupLockState: analyzeGroupLockState,
+	canRemoveFromGroup: canRemoveFromGroup,
+	canDeleteNodesAcrossGroups: canDeleteNodesAcrossGroups,
 	assertBalancedGraphQL: assertBalancedGraphQL
 };
 

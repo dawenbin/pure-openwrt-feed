@@ -25,8 +25,8 @@
 | `90-luci-app-daede-init` | 只写 cron 条目，不动 daed 与其他包 |
 | `config-backup.sh` | 只管 daed |
 | `daede-graphql` | 请求体上限 1 MiB |
-| `converter.js` | 只导入 daed，默认分组名改为 `node` |
-| `chain.js`、`chain-model.js` | 链式节点统一工作台（单表闭环：实测出口地区/机房/IP 优先并按非敏感键缓存、复用连接纯 1-RTT 跳板 T1 / 链式 T总 / 跳→落 T2 与物理绕路判别、全列点击升降序、端到端落地出口一致性校验、`home` 纯链式锁定与一键解绑/恢复普通订阅、防空组守卫） |
+| `converter.js` | 只导入 daed，默认分组名为 `proxy` |
+| `chain.js`、`chain-model.js` | 链式节点多出口组统一工作台（顶部自由切换目标出口组 `us` / `nonus` 等、单表闭环、实测出口地区/机房/IP 优先并按非敏感键缓存、复用连接纯 1-RTT 跳板 T1 / 链式 T总 / 跳→落 T2 与物理绕路判别、全列点击升降序、端到端落地出口一致性校验、纯链式锁定与一键解绑/恢复普通订阅、跨组防空组守卫） |
 | `updates.js` | BTF 按 `vmlinux-<版本>` 查找；不提供删除 netns；geodata 预设与路径同 `update-geo.sh` |
 | ACL | 按实际用到的收窄，对 `uci daed` 只读 |
 | `Makefile` | `LUCI_MINIFY_JS:=0`：jsmin 会截断 `converter.js` 字符类里带 `/` 的正则 |

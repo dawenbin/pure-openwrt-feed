@@ -10,6 +10,7 @@
 'require view.daede.styles as styles';
 
 const EXIT_CACHE_KEY = 'luci-app-daede.chain.exitCache.v1';
+const TARGET_GROUP_KEY = 'luci-app-daede.chain.targetGroup';
 const EXIT_CACHE_TTL_MS = 30 * 24 * 3600 * 1000;
 const EXIT_CACHE_LIMIT = 500;
 
@@ -64,8 +65,8 @@ const CHAIN_CSS = [
 	'.dd-sort-th.is-sorted .dd-sort-ind{color:#3da66a;opacity:1}',
 	'.dd-chain-table tbody tr:last-child td{border-bottom:0}',
 	'.dd-chain-table tbody tr:hover{background:rgba(128,128,128,.06)}',
-	'.dd-chain-table tbody tr.is-in-home{background:rgba(61,166,106,.05)}',
-	'.dd-chain-table tbody tr.is-in-home:hover{background:rgba(61,166,106,.10)}',
+	'.dd-chain-table tbody tr.is-in-target{background:rgba(61,166,106,.05)}',
+	'.dd-chain-table tbody tr.is-in-target:hover{background:rgba(61,166,106,.10)}',
 	'.dd-chain-table input[type="checkbox"]{-webkit-appearance:checkbox!important;appearance:checkbox!important;accent-color:#4aa065;width:15px;height:15px;margin:0;cursor:pointer;vertical-align:middle}',
 	'.dd-chain-chk{width:30px;text-align:center!important}',
 	'.dd-chain-num-col{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-variant-numeric:tabular-nums;white-space:nowrap}',
@@ -75,7 +76,7 @@ const CHAIN_CSS = [
 	'.dd-pill-probed{border-color:rgba(56,134,161,.55);background:rgba(56,134,161,.14);color:#4ba3c3;font-weight:600}',
 	'.dd-pill-name{border-style:dashed;opacity:.75}',
 	'.dd-pill-unknown{border-style:dashed;opacity:.55}',
-	'.dd-pill-home{border-color:rgba(61,166,106,.6);background:rgba(61,166,106,.16);color:#3da66a;font-weight:600}',
+	'.dd-pill-target{border-color:rgba(61,166,106,.6);background:rgba(61,166,106,.16);color:#3da66a;font-weight:600}',
 	'.dd-pill-chained{border-color:rgba(56,134,161,.5);background:rgba(56,134,161,.12);color:#4ba3c3}',
 	'.dd-pill-warn{border-color:rgba(217,109,109,.6);background:rgba(217,109,109,.14);color:#d96d6d;font-weight:600}',
 	'.dd-pill-muted{opacity:.48;border-color:transparent;padding-left:0}',
@@ -278,7 +279,9 @@ return view.extend({
 	render: function() {
 		let token = daedSession.load(window.localStorage) || '';
 		const state = {
-			home: null,
+			groups: [],
+			targetGroupName: safeGetStorage(TARGET_GROUP_KEY) || '',
+			draftByGroup: {},
 			subscriptions: [],
 			all: [],
 			chain: [],
@@ -390,10 +393,11 @@ return view.extend({
 		const labelInput = E('input', {
 			'class': 'dd-chain-input',
 			'type': 'text',
-			'placeholder': '例如：美西住宅（可选）',
-			'value': safeGetStorage('luci-app-daede.chain.label')
+			'placeholder': '例如：美西住宅 / 台湾住宅（可选）',
+			'value': ''
 		});
-		const homeMetaEl = E('span', { 'class': 'dd-meta' }, '');
+		const groupTabsEl = E('div', { 'class': 'dd-chain-tabs' });
+		const groupMetaEl = E('span', { 'class': 'dd-meta' }, '');
 		const openDaedLink = E('a', {
 			'class': 'cbi-button',
 			'href': daedPanelUrl(),
@@ -402,7 +406,7 @@ return view.extend({
 		}, 'daed 面板');
 		const loginRefreshBtn = E('button', { 'class': 'cbi-button', 'type': 'button' }, '刷新');
 		const landingFootEl = E('div', { 'class': 'dd-chain-landing-foot' });
-		const homeLockWrap = E('div', {});
+		const groupLockWrap = E('div', {});
 		const otherLandingWrap = E('div', {});
 
 		const viewTabsEl = E('div', { 'class': 'dd-chain-tabs' });
@@ -424,8 +428,8 @@ return view.extend({
 		const probeJumpsBtn = E('button', { 'class': 'cbi-button', 'type': 'button' }, '测跳板 (地区+T1)');
 		const buildChainBtn = E('button', { 'class': 'cbi-button cbi-button-positive', 'type': 'button' }, '建链并实测路由');
 		const retestChainsBtn = E('button', { 'class': 'cbi-button cbi-button-action', 'type': 'button' }, '重测已建链');
-		const addHomeBtn = E('button', { 'class': 'cbi-button cbi-button-positive', 'type': 'button' }, '加入 home');
-		const delHomeBtn = E('button', { 'class': 'cbi-button', 'type': 'button' }, '移出 home');
+		const addGroupBtn = E('button', { 'class': 'cbi-button cbi-button-positive', 'type': 'button' }, '加入分组');
+		const delGroupBtn = E('button', { 'class': 'cbi-button', 'type': 'button' }, '移出分组');
 		const pruneDeadBtn = E('button', { 'class': 'cbi-button cbi-button-remove', 'type': 'button' }, '清理死链');
 		const delChainsBtn = E('button', { 'class': 'cbi-button cbi-button-remove', 'type': 'button' }, '删除所选链');
 		const statusEl = E('div', { 'class': 'dd-chain-status' }, '');
@@ -441,15 +445,118 @@ return view.extend({
 			renderWorkbench();
 		}
 
+		function currentGroup() {
+			return chainModel.pickTargetGroup(state.groups, state.targetGroupName);
+		}
+
+		function currentGroupName() {
+			const g = currentGroup();
+			return (g && g.name) || state.targetGroupName || '目标分组';
+		}
+
+		function labelStorageKey(groupName) {
+			return 'luci-app-daede.chain.label.' + String(groupName || 'default');
+		}
+
+		function subRegexStorageKey(groupName) {
+			return 'luci-app-daede.chain.subRegex.' + String(groupName || 'default');
+		}
+
+		function rememberGroupSubRegex(group) {
+			if (!group || !group.name)
+				return;
+			const firstRx = ((group.subscriptions || []).map(function(s) {
+				return s && s.nameFilterRegex ? String(s.nameFilterRegex).trim() : '';
+			}).filter(Boolean))[0] || '';
+			if (firstRx)
+				safeSetStorage(subRegexStorageKey(group.name), firstRx);
+		}
+
 		function currentLandingBase() {
 			return chainModel.landingBase(landingInput.value);
 		}
 
-		function homeNodeIds() {
-			return ((state.home && state.home.nodes) || []).map(function(n) { return n.id; });
+		function targetNodeIds() {
+			const g = currentGroup();
+			return ((g && g.nodes) || []).map(function(n) { return n.id; });
+		}
+
+		function otherGroupNamesByNodeId(activeGroup) {
+			const map = {};
+			const activeId = activeGroup ? activeGroup.id : '';
+			state.groups.forEach(function(g) {
+				if (!g || g.id === activeId)
+					return;
+				(g.nodes || []).forEach(function(n) {
+					if (!n || !n.id)
+						return;
+					if (!map[n.id])
+						map[n.id] = [];
+					if (map[n.id].indexOf(g.name) < 0)
+						map[n.id].push(g.name);
+				});
+			});
+			return map;
+		}
+
+		function landingOwnedByOtherGroup(base, activeGroup) {
+			if (!base)
+				return false;
+			const activeId = activeGroup ? activeGroup.id : '';
+			return state.groups.some(function(g) {
+				if (!g || g.id === activeId)
+					return false;
+				return (g.nodes || []).some(function(n) {
+					return chainModel.isChainNode(n) && chainModel.extractLandingFromChain(n).base === base;
+				});
+			});
+		}
+
+		function syncLandingForGroup(group, isExplicitSwitch) {
+			if (!group)
+				return;
+			const savedLabel = safeGetStorage(labelStorageKey(group.name));
+			const groupChain = (group.nodes || []).find(chainModel.isChainNode);
+			if (groupChain) {
+				const extracted = chainModel.extractLandingFromChain(groupChain);
+				if (isExplicitSwitch || !landingInput.value) {
+					landingInput.value = extracted.base || '';
+					labelInput.value = extracted.label || savedLabel || '';
+				}
+				return;
+			}
+			if (isExplicitSwitch) {
+				const draft = state.draftByGroup[group.name];
+				if (draft) {
+					landingInput.value = draft.landing || '';
+					labelInput.value = draft.label || savedLabel || '';
+				} else {
+					landingInput.value = '';
+					labelInput.value = savedLabel || '';
+				}
+				return;
+			}
+			if (!landingInput.value && state.chain.length) {
+				const firstChain = state.chain.find(function(c) {
+					const b = chainModel.extractLandingFromChain(c).base;
+					return b && !landingOwnedByOtherGroup(b, group);
+				});
+				if (firstChain) {
+					const extracted = chainModel.extractLandingFromChain(firstChain);
+					if (extracted.base)
+						landingInput.value = extracted.base;
+					if (!labelInput.value)
+						labelInput.value = extracted.label || savedLabel || '';
+				} else if (!labelInput.value && savedLabel) {
+					labelInput.value = savedLabel;
+				}
+			} else if (!labelInput.value && savedLabel) {
+				labelInput.value = savedLabel;
+			}
 		}
 
 		function buildModelSnapshot() {
+			const g = currentGroup();
 			return chainModel.buildWorkbenchRows({
 				jumps: state.jumps,
 				chainNodes: state.chain,
@@ -457,14 +564,15 @@ return view.extend({
 				currentLandingBase: currentLandingBase(),
 				tests: state.tests,
 				cachedExits: state.cachedExits,
-				homeNodeIds: homeNodeIds()
+				targetNodeIds: targetNodeIds(),
+				otherGroupNamesByNodeId: otherGroupNamesByNodeId(g)
 			});
 		}
 
 		function effectiveSort(rows) {
 			if (state.sort.manual && state.sort.key)
 				return { key: state.sort.key, dir: state.sort.dir };
-			if (state.viewMode === 'chained' || state.viewMode === 'home')
+			if (state.viewMode === 'chained' || state.viewMode === 'group')
 				return { key: 'ttotal', dir: 'asc' };
 			const anyTested = (rows || []).some(function(r) { return !!r.jumpTest || !!r.chainTest; });
 			return anyTested ? { key: 't1', dir: 'asc' } : { key: 'default', dir: 'asc' };
@@ -536,25 +644,76 @@ return view.extend({
 				container.appendChild(extraEl);
 		}
 
+		function formatSubSummary(sub) {
+			return sub.nameFilterRegex
+				? (sub.tag + ' [' + sub.nameFilterRegex + ']')
+				: sub.tag;
+		}
+
 		function renderLandingCard(snap) {
-			const lock = chainModel.analyzeHomeLockState(state.home);
-			if (!state.home) {
-				homeMetaEl.textContent = token ? '未加载 home' : '未登录 daed';
+			const grp = currentGroup();
+			const gName = currentGroupName();
+			const lock = chainModel.analyzeGroupLockState(grp);
+
+			// Target exit group tabs
+			while (groupTabsEl.firstChild) groupTabsEl.removeChild(groupTabsEl.firstChild);
+			state.groups.forEach(function(g) {
+				const gl = chainModel.analyzeGroupLockState(g);
+				let suffix = '空';
+				if (gl.mode === 'pure_chain')
+					suffix = '链 ' + gl.chainInGroupCount;
+				else if (gl.chainInGroupCount)
+					suffix = '混 ' + gl.chainInGroupCount;
+				else if (gl.subMatchedCount > 0)
+					suffix = '订 ' + gl.subMatchedCount;
+				else if (gl.manualCount > 0)
+					suffix = '手 ' + gl.manualCount;
+				const btn = E('button', {
+					'type': 'button',
+					'class': 'dd-chain-tab' + (grp && g.id === grp.id ? ' is-active' : ''),
+					'title': '切换管理出口组 ' + g.name + '（' + (g.policy || '-') + '）'
+				}, [
+					g.name,
+					E('span', { 'class': 'dd-chain-tab-cnt' }, suffix)
+				]);
+				btn.disabled = state.busy;
+				btn.addEventListener('click', function() {
+					if (grp && g.id === grp.id)
+						return;
+					if (grp && grp.name) {
+						state.draftByGroup[grp.name] = {
+							landing: landingInput.value,
+							label: labelInput.value
+						};
+					}
+					state.targetGroupName = g.name;
+					safeSetStorage(TARGET_GROUP_KEY, g.name);
+					state.selectedRowKeys = {};
+					syncLandingForGroup(g, true);
+					renderWorkbench();
+				});
+				groupTabsEl.appendChild(btn);
+			});
+
+			if (!grp) {
+				groupMetaEl.textContent = token ? '未加载出口组' : '未登录 daed';
 			} else {
-				homeMetaEl.textContent = 'home（' + (state.home.policy || '-') + '）：订阅 ' + lock.subMatchedCount + ' · 手工 ' + lock.manualCount + '（链式 ' + lock.chainInHomeCount + '）';
+				groupMetaEl.textContent = gName + '（' + (grp.policy || '-') + '）：订阅 ' + lock.subMatchedCount + ' · 手工 ' + lock.manualCount + '（链式 ' + lock.chainInGroupCount + '）';
 			}
 
 			// Landing observed exit summary strip
 			while (landingFootEl.firstChild) landingFootEl.removeChild(landingFootEl.firstChild);
-			if (lock.mode === 'pure_chain') {
+			if (grp && lock.mode === 'pure_chain') {
 				landingFootEl.appendChild(E('span', {
-					'class': 'dd-pill dd-pill-home',
-					'title': 'home 仅含 ' + lock.chainInHomeCount + ' 条链式节点，无普通订阅干扰，出口 IP 严格锁定'
+					'class': 'dd-pill dd-pill-target',
+					'title': gName + ' 仅含 ' + lock.chainInGroupCount + ' 条链式节点，无普通订阅干扰，出口 IP 严格锁定'
 				}, [
 					E('span', { 'class': 'dd-dot' }),
-					'home 纯链式锁定 ✓'
+					gName + ' 纯链式锁定 ✓'
 				]));
-				const restoreBtn = E('button', { 'class': 'cbi-button', 'type': 'button', 'title': '如需退出纯链式模式，可先将普通订阅绑回 home 兜底' }, '恢复订阅兜底');
+			}
+			if (grp && (lock.mode === 'pure_chain' || (lock.subMatchedCount === 0 && state.subscriptions.length > lock.boundSubs.length))) {
+				const restoreBtn = E('button', { 'class': 'cbi-button', 'type': 'button', 'title': '将普通订阅（可带名称筛选正则）绑回 ' + gName + ' 兜底' }, '恢复订阅兜底');
 				restoreBtn.disabled = state.busy || !state.subscriptions.length;
 				restoreBtn.addEventListener('click', openRestoreSubscriptionModal);
 				landingFootEl.appendChild(restoreBtn);
@@ -566,7 +725,7 @@ return view.extend({
 					? (ls.exitRegion + (ls.exitColo ? (' · ' + ls.exitColo) : ''))
 					: (ls.exitLoc || '已连通');
 				if (ls.consistent) {
-					landingFootEl.appendChild(E('span', { 'class': 'dd-pill dd-pill-home' }, [
+					landingFootEl.appendChild(E('span', { 'class': 'dd-pill dd-pill-target' }, [
 						E('span', { 'class': 'dd-dot' }),
 						'实测落地出口：' + locLabel + (ls.exitIp ? (' · ' + ls.exitIp) : '')
 					]));
@@ -584,51 +743,55 @@ return view.extend({
 					'复用 keep-alive 纯 1-RTT 实测（剥离握手耗时）：对比跳板 T1、跳→落 T2 与整链 T总，真实判别物理是否绕路。'));
 			}
 
-			// Mixed home warning banner (subscriptions or non-chain manual nodes competing with chains)
-			while (homeLockWrap.firstChild) homeLockWrap.removeChild(homeLockWrap.firstChild);
-			if (lock.mode === 'mixed') {
+			// Mixed target group warning banner (subscriptions or non-chain manual nodes competing with chains)
+			while (groupLockWrap.firstChild) groupLockWrap.removeChild(groupLockWrap.firstChild);
+			if (grp && lock.mode === 'mixed') {
 				const parts = [];
 				if (lock.boundSubs.length) {
-					const names = lock.boundSubs.map(function(s) { return s.tag; }).join('、');
+					const names = lock.boundSubs.map(formatSubSummary).join('、');
 					parts.push('普通订阅（' + names + '，匹配 ' + lock.subMatchedCount + ' 条直连节点）');
 				}
 				if (lock.nonChainManualCount > 0)
 					parts.push(lock.nonChainManualCount + ' 条非链式手工节点');
-				const msg = 'home 混绑了 ' + parts.join(' 及 ') + '：' + ((state.home && state.home.policy) || 'min_moving_avg')
+				const msg = gName + ' 混绑了 ' + parts.join(' 及 ') + '：' + ((grp && grp.policy) || 'min_moving_avg')
 					+ ' 策略下直连节点延迟更低，会抢走链式住宅流量并导致出口 IP 漂移。';
 				const actions = [];
 				if (lock.canUnbindSubs) {
 					const unbindBtn = E('button', { 'class': 'cbi-button cbi-button-positive', 'type': 'button' }, '切为纯链式（解绑订阅）');
 					unbindBtn.disabled = state.busy;
-					unbindBtn.addEventListener('click', unbindHomeSubscriptions);
+					unbindBtn.addEventListener('click', unbindGroupSubscriptions);
 					actions.push(unbindBtn);
 				}
-				homeLockWrap.appendChild(E('div', { 'class': 'dd-chain-banner' }, [
+				groupLockWrap.appendChild(E('div', { 'class': 'dd-chain-banner' }, [
 					E('span', {}, msg),
 					E('div', { 'class': 'dd-chain-banner-actions' }, actions)
 				]));
 			}
 
-			// Other (historical) landings banner
+			// Other (historical or other-group) landings banner
 			while (otherLandingWrap.firstChild) otherLandingWrap.removeChild(otherLandingWrap.firstChild);
 			snap.otherLandingGroups.forEach(function(g) {
-				const desc = '另有 ' + g.count + ' 条旧落地链式节点（'
+				const groupTags = [];
+				if (g.targetCount)
+					groupTags.push(g.targetCount + ' 条在 ' + gName);
+				if (g.otherGroups && g.otherGroups.length)
+					groupTags.push('供 ' + g.otherGroups.join('/') + ' 使用');
+				const desc = '另有 ' + g.count + ' 条其他落地链式节点（'
 					+ (g.label ? (g.label + ' · ') : '') + (g.host || '其他落地')
-					+ (g.homeCount ? ('，其中 ' + g.homeCount + ' 条在 home') : '') + '）';
+					+ (groupTags.length ? ('，' + groupTags.join('，')) : '') + '）';
 				const switchBtn = E('button', { 'class': 'cbi-button', 'type': 'button' }, '切换到此落地');
 				switchBtn.disabled = state.busy;
 				switchBtn.addEventListener('click', function() {
 					landingInput.value = g.base;
-					if (g.label)
-						labelInput.value = g.label;
+					labelInput.value = g.label || '';
 					state.selectedRowKeys = {};
 					renderAll();
-					setStatus('已切换到历史落地（' + (g.label || g.host) + '）。', 'ok');
+					setStatus('已切换到落地（' + (g.label || g.host) + '）。', 'ok');
 				});
-				const cleanBtn = E('button', { 'class': 'cbi-button cbi-button-remove', 'type': 'button' }, '清理此旧落地');
+				const cleanBtn = E('button', { 'class': 'cbi-button cbi-button-remove', 'type': 'button' }, '清理此落地');
 				cleanBtn.disabled = state.busy;
 				cleanBtn.addEventListener('click', function() {
-					deleteChainNodes(g.nodeIds, '清理旧落地（' + (g.label || g.host || '其他落地') + '）');
+					deleteChainNodes(g.nodeIds, '清理落地（' + (g.label || g.host || '其他落地') + '）');
 				});
 				otherLandingWrap.appendChild(E('div', { 'class': 'dd-chain-banner' }, [
 					E('span', {}, desc),
@@ -641,16 +804,17 @@ return view.extend({
 			const snap = buildModelSnapshot();
 			renderLandingCard(snap);
 
+			const gName = currentGroupName();
 			const allRows = snap.rows;
 			const chainedCount = allRows.filter(function(r) { return !!r.chainNode; }).length;
-			const homeCount = allRows.filter(function(r) { return r.inHome; }).length;
+			const inTargetCount = allRows.filter(function(r) { return r.inTarget; }).length;
 
 			// View mode tabs
 			while (viewTabsEl.firstChild) viewTabsEl.removeChild(viewTabsEl.firstChild);
 			[
 				{ key: 'all', label: '全部跳板', count: allRows.length },
 				{ key: 'chained', label: '已建链', count: chainedCount },
-				{ key: 'home', label: '已在 home', count: homeCount }
+				{ key: 'group', label: '已在 ' + gName, count: inTargetCount }
 			].forEach(function(tab) {
 				const btn = E('button', {
 					'type': 'button',
@@ -748,8 +912,8 @@ return view.extend({
 			const selectedRows = Object.keys(state.selectedRowKeys).map(function(k) { return visibleByKey[k]; }).filter(Boolean);
 			const selectedJumpRows = selectedRows.filter(function(r) { return !!r.jump && !r.isDuplicate; });
 			const selectedChainRows = selectedRows.filter(function(r) { return !!r.chainNode; });
-			const canAddHome = selectedChainRows.some(function(r) { return !r.inHome; });
-			const canDelHome = selectedChainRows.some(function(r) { return r.inHome; });
+			const canAddGroup = selectedChainRows.some(function(r) { return !r.inTarget; });
+			const canDelGroup = selectedChainRows.some(function(r) { return r.inTarget; });
 			const currentDeadChains = allRows.filter(function(r) { return r.chainNode && r.chainTest && !r.chainTest.alive; });
 			const visibleJumpRows = sorted.filter(function(r) { return !!r.jump && !r.isDuplicate; });
 
@@ -781,16 +945,19 @@ return view.extend({
 				buildChainBtn.textContent = '建链并实测 (' + unbuiltSelectedCount + ')';
 			}
 
-			retestChainsBtn.style.display = (state.viewMode !== 'all' && chainedCount) ? '' : 'none';
-			retestChainsBtn.disabled = state.busy || !chainedCount;
+			const visibleChainRows = sorted.filter(function(r) { return !!r.chainNode; });
+			retestChainsBtn.style.display = (state.viewMode !== 'all' && visibleChainRows.length) ? '' : 'none';
+			retestChainsBtn.disabled = state.busy || !visibleChainRows.length;
 			retestChainsBtn.textContent = selectedChainRows.length
 				? ('重测所选链 (' + selectedChainRows.length + ')')
-				: ('重测全部链 (' + chainedCount + ')');
+				: ('重测当前链 (' + visibleChainRows.length + ')');
 
-			addHomeBtn.style.display = (state.viewMode !== 'home' && (state.viewMode === 'chained' || canAddHome)) ? '' : 'none';
-			addHomeBtn.disabled = state.busy || !canAddHome;
-			delHomeBtn.style.display = (state.viewMode === 'home' || canDelHome) ? '' : 'none';
-			delHomeBtn.disabled = state.busy || !canDelHome;
+			addGroupBtn.textContent = '加入 ' + gName;
+			addGroupBtn.style.display = (state.viewMode !== 'group' && (state.viewMode === 'chained' || canAddGroup)) ? '' : 'none';
+			addGroupBtn.disabled = state.busy || !canAddGroup;
+			delGroupBtn.textContent = '移出 ' + gName;
+			delGroupBtn.style.display = (state.viewMode === 'group' || canDelGroup) ? '' : 'none';
+			delGroupBtn.disabled = state.busy || !canDelGroup;
 			pruneDeadBtn.style.display = currentDeadChains.length ? '' : 'none';
 			pruneDeadBtn.disabled = state.busy || !currentDeadChains.length;
 			pruneDeadBtn.textContent = '清理死链 (' + currentDeadChains.length + ')';
@@ -808,8 +975,8 @@ return view.extend({
 				return;
 			}
 			if (!sorted.length) {
-				const emptyMsg = state.viewMode === 'home'
-					? '当前落地还没有加入 home 的链式节点。切换到“已建链”勾选最优节点后加入 home。'
+				const emptyMsg = state.viewMode === 'group'
+					? ('当前落地还没有加入 ' + gName + ' 的链式节点。切换到“已建链”勾选最优节点后加入 ' + gName + '。')
 					: (state.viewMode === 'chained'
 						? '当前落地还没有链式节点。切换到“全部跳板”勾选跳板后点击“建链并实测路由”。'
 						: '当前筛选条件没有匹配到跳板，请切换地区标签或清空搜索词。');
@@ -868,8 +1035,17 @@ return view.extend({
 						'class': 'dd-pill dd-pill-warn',
 						'title': '链式实测出口 IP 与跳板直连出口 IP 相同（' + r.chainExitIp + '），可能未经过落地'
 					}, '出口异常');
-				} else if (r.inHome) {
-					statusElCell = E('span', { 'class': 'dd-pill dd-pill-home' }, '已在 home');
+				} else if (r.inTarget) {
+					const bothOther = r.otherGroups && r.otherGroups.length;
+					statusElCell = E('span', {
+						'class': 'dd-pill dd-pill-target',
+						'title': bothOther ? ('此链式节点同时在 ' + gName + ' 及 ' + r.otherGroups.join('、') + ' 分组中') : ''
+					}, bothOther ? ('已在 ' + gName + ' · 同在 ' + r.otherGroups.join('/')) : ('已在 ' + gName));
+				} else if (r.chainNode && r.otherGroups && r.otherGroups.length) {
+					statusElCell = E('span', {
+						'class': 'dd-pill dd-pill-chained',
+						'title': '此链式节点当前已加入分组：' + r.otherGroups.join('、')
+					}, '在 ' + r.otherGroups.join('/'));
 				} else if (r.chainNode) {
 					statusElCell = E('span', { 'class': 'dd-pill dd-pill-chained' }, '已建链');
 				} else {
@@ -885,7 +1061,7 @@ return view.extend({
 					r.chainExitIp ? ('端到端出口 IP: ' + r.chainExitIp + (r.chainExitColo ? (' (' + r.chainExitLoc + '·' + r.chainExitColo + ')') : '')) : ''
 				].filter(Boolean).join('\n');
 
-				return E('tr', { 'class': r.inHome ? 'is-in-home' : '' }, [
+				return E('tr', { 'class': r.inTarget ? 'is-in-target' : '' }, [
 					E('td', { 'class': 'dd-chain-chk' }, chk),
 					E('td', {}, [
 						E('div', { 'class': 'dd-chain-node-main' }, r.name),
@@ -909,7 +1085,7 @@ return view.extend({
 					sortTh('链式 T总', 'ttotal', '按链式端到端纯 1-RTT 排序（存活优先，不可用垫底）'),
 					sortTh('跳→落 T2', 'hop2', '按第二跳物理距离（T总 - T1，纯 1-RTT）排序'),
 					sortTh('物理路由', 'route', '按物理直顺 / 绕路冗余排序（直顺优先）'),
-					sortTh('状态', 'status', '按 home / 已建链 / 未建链排序')
+					sortTh('状态', 'status', '按分组状态 / 已建链 / 未建链排序')
 				])),
 				E('tbody', {}, trs)
 			]));
@@ -971,11 +1147,17 @@ return view.extend({
 
 		async function refreshState() {
 			const data = await Promise.all([
-				api(chainModel.GQL.HOME),
+				api(chainModel.GQL.GROUPS),
 				api(chainModel.GQL.SUBSCRIPTIONS),
 				api(chainModel.GQL.NODES)
 			]);
-			state.home = data[0].group;
+			state.groups = chainModel.orderTargetGroups(data[0].groups || []);
+			state.groups.forEach(rememberGroupSubRegex);
+			const picked = currentGroup();
+			if (picked && picked.name !== state.targetGroupName) {
+				state.targetGroupName = picked.name;
+				safeSetStorage(TARGET_GROUP_KEY, picked.name);
+			}
 			const rawSubs = data[1].subscriptions || [];
 			state.subscriptions = rawSubs.map(function(s) {
 				return {
@@ -989,17 +1171,7 @@ return view.extend({
 			state.jumps = chainModel.collectJumpNodes(rawSubs);
 			state.jumpLookup = chainModel.buildJumpLookup(state.jumps);
 
-			// Auto-fill current landing from existing chain nodes (preferring one in home)
-			if (!landingInput.value && state.chain.length) {
-				const hSet = {};
-				homeNodeIds().forEach(function(id) { hSet[id] = true; });
-				const preferred = state.chain.find(function(n) { return !!hSet[n.id]; }) || state.chain[0];
-				const extracted = chainModel.extractLandingFromChain(preferred);
-				if (extracted.base)
-					landingInput.value = extracted.base;
-				if (!labelInput.value && extracted.label)
-					labelInput.value = extracted.label;
-			}
+			syncLandingForGroup(picked, false);
 
 			// First paint immediately, then hydrate daed in-memory cache without forcing probes
 			renderAll();
@@ -1062,7 +1234,7 @@ return view.extend({
 			const effectiveLabel = chainModel.resolveLandingLabel(check.normalized, customLabel);
 			if (customLabel !== labelInput.value.trim())
 				labelInput.value = customLabel;
-			safeSetStorage('luci-app-daede.chain.label', customLabel);
+			safeSetStorage(labelStorageKey(currentGroupName()), customLabel);
 
 			setBusy(true);
 			setStatus('正在同步节点并准备建链…');
@@ -1121,7 +1293,7 @@ return view.extend({
 					+ (reused ? ('（复用 ' + reused + ' 条）') : '')
 					+ (skippedDead ? ('，自动跳过 ' + skippedDead + ' 条不可用跳板') : '')
 					+ '；端到端存活 ' + alive + '/' + uniqChains.length
-					+ '。可切到“已建链”或点“物理路由 / 链式 T总”表头挑选物理直顺的最优节点加入 home。'
+					+ '。可切到“已建链”或点“物理路由 / 链式 T总”表头挑选物理直顺的最优节点加入 ' + currentGroupName() + '。'
 					+ (importErrors.length ? (' 失败：' + importErrors.join('; ')) : ''),
 					alive ? 'ok' : 'err'
 				);
@@ -1135,14 +1307,22 @@ return view.extend({
 
 		async function retestChains() {
 			const snap = buildModelSnapshot();
+			const visible = chainModel.filterWorkbenchRows(snap.rows, {
+				viewMode: state.viewMode,
+				region: state.filters.region,
+				subscriptionId: state.filters.subscriptionId,
+				protocol: state.filters.protocol,
+				keyword: state.filters.keyword,
+				hideDead: state.filters.hideDead
+			});
 			const byKey = {};
-			snap.rows.forEach(function(r) { byKey[r.rowKey] = r; });
+			visible.forEach(function(r) { byKey[r.rowKey] = r; });
 			const selectedChainRows = Object.keys(state.selectedRowKeys)
 				.map(function(k) { return byKey[k]; })
 				.filter(function(r) { return r && r.chainNode; });
 			const targetRows = selectedChainRows.length
 				? selectedChainRows
-				: snap.rows.filter(function(r) { return !!r.chainNode; });
+				: visible.filter(function(r) { return !!r.chainNode; });
 			if (!targetRows.length)
 				return;
 			setBusy(true);
@@ -1160,23 +1340,26 @@ return view.extend({
 			}
 		}
 
-		async function unbindHomeSubscriptions() {
-			if (!state.home) return;
-			const lock = chainModel.analyzeHomeLockState(state.home);
+		async function unbindGroupSubscriptions() {
+			const grp = currentGroup();
+			if (!grp) return;
+			const gName = grp.name;
+			const lock = chainModel.analyzeGroupLockState(grp);
 			if (!lock.canUnbindSubs) {
-				setStatus('拒绝解绑：home 中没有手工/链式节点，解绑订阅会导致 home 为空。', 'err');
+				setStatus('拒绝解绑：' + gName + ' 中没有手工/链式节点，解绑订阅会导致 ' + gName + ' 为空。', 'err');
 				return;
 			}
-			const names = lock.boundSubs.map(function(s) { return s.tag; }).join('、');
-			if (!window.confirm('确定从 home 解绑普通订阅（' + names + '）并重载 daed？解绑后 home 将仅保留 ' + lock.chainInHomeCount + ' 条链式节点（纯链式锁定）；重载期间局域网 IPv4 短暂断网数秒。'))
+			const names = lock.boundSubs.map(formatSubSummary).join('、');
+			if (!window.confirm('确定从 ' + gName + ' 解绑普通订阅（' + names + '）并重载 daed？解绑后 ' + gName + ' 将仅保留 ' + lock.chainInGroupCount + ' 条链式节点（纯链式锁定）；重载期间局域网 IPv4 短暂断网数秒。'))
 				return;
 			setBusy(true);
-			setStatus('正在解绑 home 普通订阅并重载 daed…');
+			rememberGroupSubRegex(grp);
+			setStatus('正在解绑 ' + gName + ' 普通订阅并重载 daed…');
 			try {
-				await api(chainModel.GQL.GROUP_DEL_SUBSCRIPTIONS, { id: state.home.id, subscriptionIDs: lock.boundSubIds });
+				await api(chainModel.GQL.GROUP_DEL_SUBSCRIPTIONS, { id: grp.id, subscriptionIDs: lock.boundSubIds });
 				await api(chainModel.GQL.RUN);
 				await refreshState();
-				setStatus('已解绑 home 普通订阅，进入“纯链式锁定”模式。', 'ok');
+				setStatus('已解绑 ' + gName + ' 普通订阅，进入“纯链式锁定”模式。', 'ok');
 			} catch (error) {
 				setStatus(error.message || String(error), 'err');
 				try { await refreshState(); } catch (e) {}
@@ -1186,19 +1369,29 @@ return view.extend({
 		}
 
 		function openRestoreSubscriptionModal() {
-			if (!state.home || !state.subscriptions.length) return;
-			const lock = chainModel.analyzeHomeLockState(state.home);
+			const grp = currentGroup();
+			if (!grp || !state.subscriptions.length) return;
+			const gName = grp.name;
+			const lock = chainModel.analyzeGroupLockState(grp);
 			const boundSet = {};
 			lock.boundSubIds.forEach(function(id) { boundSet[id] = true; });
 			const candidates = state.subscriptions.filter(function(s) { return !boundSet[s.id]; });
 			if (!candidates.length) {
-				setStatus('全部订阅均已绑定在 home 中。');
+				setStatus('全部订阅均已绑定在 ' + gName + ' 中。');
 				return;
 			}
 			const checks = candidates.map(function(s, idx) {
 				const chk = E('input', { 'type': 'checkbox', 'style': '-webkit-appearance:checkbox;appearance:checkbox;accent-color:#4aa065;width:15px;height:15px;margin:0 8px 0 0;flex:0 0 auto;cursor:pointer' });
 				chk.checked = idx === 0;
 				return { sub: s, chk: chk };
+			});
+			const savedRegex = safeGetStorage(subRegexStorageKey(gName));
+			const regexInput = E('input', {
+				'class': 'cbi-input-text',
+				'type': 'text',
+				'style': 'width:100%;margin-top:4px',
+				'placeholder': '留空匹配全部节点（如 nonus 建议填 台湾|TW|Taiwan，proxy 建议填 \\|）',
+				'value': savedRegex
 			});
 			const cancelBtn = E('button', { 'class': 'btn cbi-button', 'type': 'button' }, '取消');
 			const okBtn = E('button', { 'class': 'btn cbi-button cbi-button-positive', 'type': 'button' }, '绑定并重载 daed');
@@ -1207,14 +1400,20 @@ return view.extend({
 				const subIds = checks.filter(function(c) { return c.chk.checked; }).map(function(c) { return c.sub.id; });
 				if (!subIds.length)
 					return;
+				const rx = String(regexInput.value || '').trim();
+				if (rx)
+					safeSetStorage(subRegexStorageKey(gName), rx);
 				ui.hideModal();
 				setBusy(true);
-				setStatus('正在将所选订阅绑回 home 并重载 daed…');
+				setStatus('正在将所选订阅绑回 ' + gName + ' 并重载 daed…');
 				try {
-					await api(chainModel.GQL.GROUP_ADD_SUBSCRIPTIONS, { id: state.home.id, subscriptionIDs: subIds });
+					const vars = { id: grp.id, subscriptionIDs: subIds };
+					if (rx)
+						vars.nameFilterRegex = rx;
+					await api(chainModel.GQL.GROUP_ADD_SUBSCRIPTIONS, vars);
 					await api(chainModel.GQL.RUN);
 					await refreshState();
-					setStatus('已恢复 home 订阅兜底并生效（现在可以安全移出或删除全部链式节点）。', 'ok');
+					setStatus('已恢复 ' + gName + ' 订阅兜底并生效（现在可以安全移出或删除全部链式节点）。', 'ok');
 				} catch (error) {
 					setStatus(error.message || String(error), 'err');
 					try { await refreshState(); } catch (e) {}
@@ -1222,29 +1421,33 @@ return view.extend({
 					setBusy(false);
 				}
 			});
-			ui.showModal('恢复 home 订阅兜底', [
-				E('p', {}, '选择要绑回 home 的订阅（绑定后可安全移除全部链式节点，重载 daed 期间局域网 IPv4 会短暂断网数秒）：'),
+			ui.showModal('恢复 ' + gName + ' 订阅兜底', [
+				E('p', {}, '选择要绑回 ' + gName + ' 的订阅（绑定后可安全移除全部链式节点，重载 daed 期间局域网 IPv4 会短暂断网数秒）：'),
 				E('div', { 'style': 'margin:10px 0;display:flex;flex-direction:column;gap:6px' }, checks.map(function(item) {
 					return E('label', { 'style': 'display:flex;align-items:center;cursor:pointer' }, [
 						item.chk,
 						item.sub.tag + '（' + item.sub.count + ' 个节点）'
 					]);
 				})),
+				E('div', { 'style': 'margin:10px 0' }, [
+					E('label', { 'style': 'font-size:12px;font-weight:600;display:block' }, '名称筛选正则（可选，防止合规组混入非目标地区节点）'),
+					regexInput
+				]),
 				E('div', { 'class': 'right' }, [ cancelBtn, ' ', okBtn ])
 			]);
 		}
 
-		function confirmAddToHome(ids, deadOrUntested, lock) {
+		function confirmAddToGroup(gName, ids, deadOrUntested, lock) {
 			if (!lock.boundSubs.length) {
 				const warn = deadOrUntested ? ('\n注意：其中有 ' + deadOrUntested + ' 条尚未测速或不可用。') : '';
 				return Promise.resolve(
-					window.confirm('确定将 ' + ids.length + ' 条链式节点加入 home 并重载 daed？重载期间局域网 IPv4 会短暂断网数秒。' + warn)
+					window.confirm('确定将 ' + ids.length + ' 条链式节点加入 ' + gName + ' 并重载 daed？重载期间局域网 IPv4 会短暂断网数秒。' + warn)
 						? { ok: true, unbindSubs: false }
 						: { ok: false, unbindSubs: false }
 				);
 			}
 			return new Promise(function(resolve) {
-				const names = lock.boundSubs.map(function(s) { return s.tag; }).join('、');
+				const names = lock.boundSubs.map(formatSubSummary).join('、');
 				const unbindChk = E('input', { 'type': 'checkbox', 'style': '-webkit-appearance:checkbox;appearance:checkbox;accent-color:#4aa065;width:15px;height:15px;margin:2px 8px 0 0;flex:0 0 auto;cursor:pointer' });
 				unbindChk.checked = true;
 				const cancelBtn = E('button', { 'class': 'btn cbi-button', 'type': 'button' }, '取消');
@@ -1259,44 +1462,48 @@ return view.extend({
 					resolve({ ok: true, unbindSubs: unbind });
 				});
 				const body = [
-					E('p', {}, '将把 ' + ids.length + ' 条链式节点加入 home 并重载 daed（局域网 IPv4 会短暂断网数秒）。')
+					E('p', {}, '将把 ' + ids.length + ' 条链式节点加入 ' + gName + ' 并重载 daed（局域网 IPv4 会短暂断网数秒）。')
 				];
 				if (deadOrUntested) {
 					body.push(E('p', { 'style': 'color:#d96d6d' }, '注意：所选节点中有 ' + deadOrUntested + ' 条尚未测速或不可用。'));
 				}
 				body.push(E('label', { 'style': 'display:flex;align-items:flex-start;margin:10px 0;cursor:pointer;line-height:1.45' }, [
 					unbindChk,
-					E('span', {}, '同步解绑 home 当前普通订阅（' + names + '，' + lock.subMatchedCount + ' 条直连节点），进入“纯链式锁定”（推荐：避免 min_moving_avg 下直连节点抢流量导致出口 IP 漂移）')
+					E('span', {}, '同步解绑 ' + gName + ' 当前普通订阅（' + names + '，' + lock.subMatchedCount + ' 条直连节点），进入“纯链式锁定”（推荐：避免 min_moving_avg 下直连节点抢流量导致出口 IP 漂移）')
 				]));
 				body.push(E('div', { 'class': 'right' }, [ cancelBtn, ' ', okBtn ]));
-				ui.showModal('加入 home 并生效', body);
+				ui.showModal('加入 ' + gName + ' 并生效', body);
 			});
 		}
 
-		async function addSelectedToHome() {
-			if (!state.home) return;
+		async function addSelectedToGroup() {
+			const grp = currentGroup();
+			if (!grp) return;
+			const gName = grp.name;
 			const snap = buildModelSnapshot();
 			const ids = snap.rows
-				.filter(function(r) { return state.selectedRowKeys[r.rowKey] && r.chainNode && !r.inHome; })
+				.filter(function(r) { return state.selectedRowKeys[r.rowKey] && r.chainNode && !r.inTarget; })
 				.map(function(r) { return r.chainNode.id; });
 			if (!ids.length) return;
 			const deadOrUntested = ids.filter(function(id) { return !state.tests[id] || !state.tests[id].alive; }).length;
-			const lock = chainModel.analyzeHomeLockState(state.home);
-			const choice = await confirmAddToHome(ids, deadOrUntested, lock);
+			const lock = chainModel.analyzeGroupLockState(grp);
+			const choice = await confirmAddToGroup(gName, ids, deadOrUntested, lock);
 			if (!choice.ok)
 				return;
 			setBusy(true);
-			setStatus(choice.unbindSubs ? '正在加入 home、解绑普通订阅并重载 daed…' : '正在加入 home 并重载 daed…');
+			if (choice.unbindSubs)
+				rememberGroupSubRegex(grp);
+			setStatus(choice.unbindSubs ? ('正在加入 ' + gName + '、解绑普通订阅并重载 daed…') : ('正在加入 ' + gName + ' 并重载 daed…'));
 			try {
-				await api(chainModel.GQL.GROUP_ADD_NODES, { id: state.home.id, nodeIDs: ids });
+				await api(chainModel.GQL.GROUP_ADD_NODES, { id: grp.id, nodeIDs: ids });
 				if (choice.unbindSubs && lock.boundSubIds.length)
-					await api(chainModel.GQL.GROUP_DEL_SUBSCRIPTIONS, { id: state.home.id, subscriptionIDs: lock.boundSubIds });
+					await api(chainModel.GQL.GROUP_DEL_SUBSCRIPTIONS, { id: grp.id, subscriptionIDs: lock.boundSubIds });
 				await api(chainModel.GQL.RUN);
 				await refreshState();
 				setStatus(
 					choice.unbindSubs
-						? ('已将 ' + ids.length + ' 条链式节点加入 home 并解绑普通订阅（纯链式锁定已生效）。')
-						: ('已将 ' + ids.length + ' 条链式节点加入 home 并生效。'),
+						? ('已将 ' + ids.length + ' 条链式节点加入 ' + gName + ' 并解绑普通订阅（纯链式锁定已生效）。')
+						: ('已将 ' + ids.length + ' 条链式节点加入 ' + gName + ' 并生效。'),
 					'ok'
 				);
 			} catch (error) {
@@ -1307,27 +1514,29 @@ return view.extend({
 			}
 		}
 
-		async function removeSelectedFromHome() {
-			if (!state.home) return;
+		async function removeSelectedFromGroup() {
+			const grp = currentGroup();
+			if (!grp) return;
+			const gName = grp.name;
 			const snap = buildModelSnapshot();
 			const ids = snap.rows
-				.filter(function(r) { return state.selectedRowKeys[r.rowKey] && r.chainNode && r.inHome; })
+				.filter(function(r) { return state.selectedRowKeys[r.rowKey] && r.chainNode && r.inTarget; })
 				.map(function(r) { return r.chainNode.id; });
-			const guard = chainModel.canRemoveFromHome(state.home, ids);
-			if (!guard.homeRemoveIds.length) return;
+			const guard = chainModel.canRemoveFromGroup(grp, ids);
+			if (!guard.groupRemoveIds.length) return;
 			if (!guard.ok) {
-				setStatus('拒绝操作：移出后 home 分组将为空；如需退出链式模式，请先点上方“恢复订阅兜底”再移出。', 'err');
+				setStatus('拒绝操作：移出后 ' + gName + ' 分组将为空；请先为 ' + gName + ' 绑定可用订阅兜底或添加其他节点后再移出。', 'err');
 				return;
 			}
-			if (!window.confirm('确定将 ' + guard.homeRemoveIds.length + ' 条链式节点移出 home（节点仍保留在列表中）并重载 daed？重载期间局域网 IPv4 会短暂断网数秒。'))
+			if (!window.confirm('确定将 ' + guard.groupRemoveIds.length + ' 条链式节点移出 ' + gName + '（节点仍保留在列表中）并重载 daed？重载期间局域网 IPv4 会短暂断网数秒。'))
 				return;
 			setBusy(true);
-			setStatus('正在从 home 移出并重载 daed…');
+			setStatus('正在从 ' + gName + ' 移出并重载 daed…');
 			try {
-				await api(chainModel.GQL.GROUP_DEL_NODES, { id: state.home.id, nodeIDs: guard.homeRemoveIds });
+				await api(chainModel.GQL.GROUP_DEL_NODES, { id: grp.id, nodeIDs: guard.groupRemoveIds });
 				await api(chainModel.GQL.RUN);
 				await refreshState();
-				setStatus('已从 home 移出 ' + guard.homeRemoveIds.length + ' 条链式节点并生效。', 'ok');
+				setStatus('已从 ' + gName + ' 移出 ' + guard.groupRemoveIds.length + ' 条链式节点并生效。', 'ok');
 			} catch (error) {
 				setStatus(error.message || String(error), 'err');
 				try { await refreshState(); } catch (e) {}
@@ -1339,27 +1548,29 @@ return view.extend({
 		async function deleteChainNodes(ids, desc) {
 			const unique = dedupeIds(ids);
 			if (!unique.length) return;
-			const guard = chainModel.canRemoveFromHome(state.home, unique);
+			const guard = chainModel.canDeleteNodesAcrossGroups(state.groups, unique);
 			if (!guard.ok) {
-				setStatus('拒绝删除：其中包含 home 分组最后可用成员，删除后 home 将为空；请先点上方“恢复订阅兜底”。', 'err');
+				setStatus('拒绝删除：包含分组 ' + guard.blockedGroups.join('、') + ' 的最后可用成员，删除后该分组将为空；请先为对应分组恢复订阅兜底。', 'err');
 				return;
 			}
-			const inHomeN = guard.homeRemoveIds.length;
+			const affected = guard.affectedGroups;
+			const affectedDesc = affected.map(function(a) { return a.group.name + '（' + a.removeIds.length + ' 条）'; }).join('、');
 			const confirmText = '确定' + desc + '（共 ' + unique.length + ' 条链式节点）？'
-				+ (inHomeN ? ('其中 ' + inHomeN + ' 条已在 home 分组，将同步摘除并重载 daed（局域网 IPv4 短暂断网数秒）。') : '这些节点未在 home 中，不会重载 daed 或断网。');
+				+ (affected.length ? ('其中部分节点在分组 ' + affectedDesc + ' 中，将同步摘除并重载 daed（局域网 IPv4 短暂断网数秒）。') : '这些节点未在任何分组中，不会重载 daed 或断网。');
 			if (!window.confirm(confirmText))
 				return;
 			setBusy(true);
 			setStatus('正在删除 ' + unique.length + ' 条链式节点…');
 			try {
-				if (inHomeN)
-					await api(chainModel.GQL.GROUP_DEL_NODES, { id: state.home.id, nodeIDs: guard.homeRemoveIds });
+				for (let i = 0; i < affected.length; i++) {
+					await api(chainModel.GQL.GROUP_DEL_NODES, { id: affected[i].group.id, nodeIDs: affected[i].removeIds });
+				}
 				await api(chainModel.GQL.REMOVE_NODES, { ids: unique });
-				if (inHomeN)
+				if (affected.length)
 					await api(chainModel.GQL.RUN);
 				unique.forEach(function(id) { delete state.tests[id]; });
 				await refreshState();
-				setStatus(inHomeN ? ('已删除 ' + unique.length + ' 条链式节点并同步重载 daed。') : ('已删除 ' + unique.length + ' 条链式节点。'), 'ok');
+				setStatus(affected.length ? ('已删除 ' + unique.length + ' 条链式节点并同步重载 daed。') : ('已删除 ' + unique.length + ' 条链式节点。'), 'ok');
 			} catch (error) {
 				setStatus(error.message || String(error), 'err');
 				try { await refreshState(); } catch (e) {}
@@ -1401,7 +1612,7 @@ return view.extend({
 			});
 			state.selectedRowKeys = {};
 			visible.forEach(function(r) {
-				const alive = (state.viewMode === 'chained' || state.viewMode === 'home')
+				const alive = (state.viewMode === 'chained' || state.viewMode === 'group')
 					? r.chainAlive
 					: (r.chainNode && r.chainTest ? r.chainAlive : r.jumpAlive);
 				if (alive)
@@ -1451,8 +1662,8 @@ return view.extend({
 			buildAndTestSelected();
 		});
 		retestChainsBtn.addEventListener('click', retestChains);
-		addHomeBtn.addEventListener('click', addSelectedToHome);
-		delHomeBtn.addEventListener('click', removeSelectedFromHome);
+		addGroupBtn.addEventListener('click', addSelectedToGroup);
+		delGroupBtn.addEventListener('click', removeSelectedFromGroup);
 
 		pruneDeadBtn.addEventListener('click', function() {
 			const snap = buildModelSnapshot();
@@ -1489,8 +1700,11 @@ return view.extend({
 			E('style', {}, styles.CSS + CHAIN_CSS),
 			E('div', { 'class': 'dd-card dd-chain-card' }, [
 				E('div', { 'class': 'dd-chain-head' }, [
-					E('h4', { 'class': 'dd-card-title' }, '1. 固定落地出口（SOCKS5）'),
-					E('div', { 'class': 'dd-chain-toolbar-right' }, [ homeMetaEl, openDaedLink, loginRefreshBtn ])
+					E('div', { 'style': 'display:inline-flex;align-items:center;flex-wrap:wrap;gap:8px' }, [
+						E('h4', { 'class': 'dd-card-title' }, '1. 目标出口组与固定落地'),
+						groupTabsEl
+					]),
+					E('div', { 'class': 'dd-chain-toolbar-right' }, [ groupMetaEl, openDaedLink, loginRefreshBtn ])
 				]),
 				E('div', { 'class': 'dd-chain-landing-grid' }, [
 					E('div', { 'class': 'dd-chain-field' }, [
@@ -1503,7 +1717,7 @@ return view.extend({
 					])
 				]),
 				landingFootEl,
-				homeLockWrap,
+				groupLockWrap,
 				otherLandingWrap
 			]),
 			E('div', { 'class': 'dd-card dd-chain-card' }, [
@@ -1531,8 +1745,8 @@ return view.extend({
 						probeJumpsBtn,
 						buildChainBtn,
 						retestChainsBtn,
-						addHomeBtn,
-						delHomeBtn,
+						addGroupBtn,
+						delGroupBtn,
 						pruneDeadBtn,
 						delChainsBtn
 					])
