@@ -26,6 +26,7 @@
 | `config-backup.sh` | 只管 daed |
 | `daede-graphql` | 请求体上限 1 MiB |
 | `converter.js` | 只导入 daed，默认分组名改为 `node` |
+| `chain.js`、`chain-model.js` | 链式节点路由对照与单页闭环管理页（多订阅/多协议跳板地区归一化点选、跳板 T1 与端到端 T总 增量 Δ 对照、显式确认的 home 成员管理与防空组守卫） |
 | `updates.js` | BTF 按 `vmlinux-<版本>` 查找；不提供删除 netns；geodata 预设与路径同 `update-geo.sh` |
 | ACL | 按实际用到的收窄，对 `uci daed` 只读 |
 | `Makefile` | `LUCI_MINIFY_JS:=0`：jsmin 会截断 `converter.js` 字符类里带 `/` 的正则 |
