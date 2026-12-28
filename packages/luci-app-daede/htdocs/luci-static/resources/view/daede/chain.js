@@ -794,11 +794,9 @@ return view.extend({
 			pruneDeadBtn.style.display = currentDeadChains.length ? '' : 'none';
 			pruneDeadBtn.disabled = state.busy || !currentDeadChains.length;
 			pruneDeadBtn.textContent = '清理死链 (' + currentDeadChains.length + ')';
-			pruneDeadBtn.title = '仅删除实测不可用的链式节点，不影响原始订阅跳板';
 			delChainsBtn.style.display = selectedChainRows.length ? '' : 'none';
 			delChainsBtn.disabled = state.busy || !selectedChainRows.length;
 			delChainsBtn.textContent = '删除所选链 (' + selectedChainRows.length + ')';
-			delChainsBtn.title = '仅删除所选的链式节点，不影响原始订阅跳板';
 
 			// Render table while preserving scroll position across checkbox toggles
 			const prevScrollTop = tableWrap.scrollTop;
@@ -1347,7 +1345,7 @@ return view.extend({
 				return;
 			}
 			const inHomeN = guard.homeRemoveIds.length;
-			const confirmText = '确定' + desc + '（共 ' + unique.length + ' 条链式节点，仅删链式副本、不影响原始订阅跳板）？'
+			const confirmText = '确定' + desc + '（共 ' + unique.length + ' 条链式节点）？'
 				+ (inHomeN ? ('其中 ' + inHomeN + ' 条已在 home 分组，将同步摘除并重载 daed（局域网 IPv4 短暂断网数秒）。') : '这些节点未在 home 中，不会重载 daed 或断网。');
 			if (!window.confirm(confirmText))
 				return;
